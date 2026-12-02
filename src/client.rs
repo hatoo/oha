@@ -132,10 +132,10 @@ impl Client {
             (host, port)
         };
 
-        if host == "localhost" {
-            if let Some(addr) = self.localhost_addr {
-                return Ok((addr, port));
-            }
+        if host == "localhost"
+            && let Some(addr) = self.localhost_addr
+        {
+            return Ok((addr, port));
         }
 
         let host = if host.starts_with('[') && host.ends_with(']') {
