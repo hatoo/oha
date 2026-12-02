@@ -558,34 +558,19 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
 
     let proxy_headers = opts.proxy_headers.into_iter().collect::<HeaderMap<_>>();
 
-    let mut connect_to = opts.connect_to;
-    if !opts.ipv4 && !opts.ipv6 {
-        if url.host_str() == Some("localhost")
-            && !connect_to
-                .iter()
-                .any(|entry| entry.requested_host == "localhost")
-        {
-            let port = url.port_or_known_default().context("Port not found")?;
-            connect_to.push(ConnectToEntry {
-                requested_host: "localhost".to_owned(),
-                requested_port: port,
-                target_host: "localhost".to_owned(),
-                target_port: port,
-            });
-        }
-
-        // Match servers that bind to the first localhost address returned by the OS (#784).
-        for entry in &mut connect_to {
-            if entry.requested_host == "localhost" && entry.target_host == "localhost" {
-                let addr = ("localhost", entry.target_port)
-                    .to_socket_addrs()
-                    .context("Failed to resolve localhost")?
-                    .next()
-                    .context("No addresses found for localhost")?;
-                entry.target_host = addr.ip().to_string();
-            }
-        }
-    }
+    // Match servers that bind to the first localhost address returned by the OS (#784).
+    let localhost_addr = if !opts.ipv4 && !opts.ipv6 {
+        Some(
+            ("localhost", 0)
+                .to_socket_addrs()
+                .context("Failed to resolve localhost")?
+                .next()
+                .context("No addresses found for localhost")?
+                .ip(),
+        )
+    } else {
+        None
+    };
 
     let ip_strategy = match (opts.ipv4, opts.ipv6) {
         (false, false) => hickory_resolver::config::LookupIpStrategy::Ipv4thenIpv6,
@@ -632,8 +617,9 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         proxy_headers,
         dns: client::Dns {
             resolver,
-            connect_to,
+            connect_to: opts.connect_to,
         },
+        localhost_addr,
         timeout: opts.timeout.map(|d| d.into()),
         connect_timeout: opts.connect_timeout.into(),
         redirect_limit: opts.redirect,

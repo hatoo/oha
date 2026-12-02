@@ -69,7 +69,7 @@ impl Client {
         rng: &mut R,
     ) -> Result<(ConnectionTime, SendRequestHttp3), ClientError> {
         let start = std::time::Instant::now();
-        let addr = self.dns.lookup(url, rng).await?;
+        let addr = self.lookup(url, rng).await?;
         let dns_lookup = std::time::Instant::now();
         let stream =
             match tokio::time::timeout(self.connect_timeout, self.quic_client(addr, url)).await {

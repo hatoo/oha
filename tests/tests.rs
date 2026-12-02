@@ -93,6 +93,13 @@ async fn bind_port() -> (tokio::net::TcpListener, u16) {
     (listener, port)
 }
 
+async fn bind_port_localhost() -> (tokio::net::TcpListener, u16) {
+    let addr = ("localhost", 0).to_socket_addrs().unwrap().next().unwrap();
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
 async fn bind_port_ipv6() -> (tokio::net::TcpListener, u16) {
     let listener = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0))
         .await
@@ -250,6 +257,7 @@ async fn redirect(n: usize, is_relative: bool, limit: usize) -> bool {
     tokio::spawn(async { axum::serve(listener, app).await });
 
     let args = [
+        "--ipv4",
         "-n",
         "1",
         "--redirect",
@@ -274,7 +282,7 @@ async fn get_host_with_connect_to(host: &'static str) -> String {
         }),
     );
 
-    let (listener, port) = bind_port().await;
+    let (listener, port) = bind_port_localhost().await;
     tokio::spawn(async { axum::serve(listener, app).await });
 
     let args = [
@@ -327,7 +335,7 @@ async fn get_host_with_connect_to_ipv6_requested() -> String {
         }),
     );
 
-    let (listener, port) = bind_port().await;
+    let (listener, port) = bind_port_localhost().await;
     tokio::spawn(async { axum::serve(listener, app).await });
 
     let args = [
@@ -358,7 +366,7 @@ async fn get_host_with_connect_to_redirect(host: &'static str) -> String {
             }),
         );
 
-    let (listener, port) = bind_port().await;
+    let (listener, port) = bind_port_localhost().await;
     tokio::spawn(async { axum::serve(listener, app).await });
 
     let args = [
@@ -421,10 +429,10 @@ async fn distribution_on_two_matching_connect_to(host: &'static str) -> (i32, i3
         }),
     );
 
-    let (listener1, port1) = bind_port().await;
+    let (listener1, port1) = bind_port_localhost().await;
     tokio::spawn(async { axum::serve(listener1, app1).await });
 
-    let (listener2, port2) = bind_port().await;
+    let (listener2, port2) = bind_port_localhost().await;
     tokio::spawn(async { axum::serve(listener2, app2).await });
 
     let args = [
@@ -842,6 +850,40 @@ async fn test_localhost_resolution(
             format!("localhost:{requested_port}")
         })
     );
+}
+
+#[tokio::test]
+async fn test_redirect_to_localhost() {
+    let (target_listener, target_port) = bind_port_localhost().await;
+    let (tx, rx) = kanal::unbounded();
+    let target = Router::new().route(
+        "/",
+        get(move || async move {
+            tx.send(()).unwrap();
+            "Hello World"
+        }),
+    );
+    let target_server =
+        tokio::spawn(async move { axum::serve(target_listener, target).await.unwrap() });
+    let (listener, port) = bind_port().await;
+    let app = Router::new().route(
+        "/",
+        get(
+            move || async move { Redirect::temporary(&format!("http://localhost:{target_port}/")) },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    run([
+        "-n",
+        "1",
+        "--redirect",
+        "1",
+        &format!("http://127.0.0.1:{port}/"),
+    ])
+    .await;
+    server.abort();
+    target_server.abort();
+    assert_eq!(rx.try_recv().unwrap(), Some(()));
 }
 
 #[tokio::test]
@@ -1615,7 +1657,8 @@ async fn test_csv_output() {
 fn setup_mtls_server(
     dir: std::path::PathBuf,
 ) -> (u16, impl Future<Output = Result<(), std::io::Error>>) {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = ("localhost", 0).to_socket_addrs().unwrap().next().unwrap();
+    let listener = std::net::TcpListener::bind(addr).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
 

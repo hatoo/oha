@@ -110,7 +110,9 @@ impl Dns {
             .choose(rng)
             .copied()
     }
+}
 
+impl Client {
     /// Perform a DNS lookup for a given url and returns (ip_addr, port)
     pub(crate) async fn lookup<R: Rng>(
         &self,
@@ -124,11 +126,17 @@ impl Dns {
 
         // Try to find an override (passed via `--connect-to`) that applies to this (host, port),
         // choosing one randomly if several match.
-        let (host, port) = if let Some(entry) = self.select_connect_to(host, port, rng) {
+        let (host, port) = if let Some(entry) = self.dns.select_connect_to(host, port, rng) {
             (entry.target_host.as_str(), entry.target_port)
         } else {
             (host, port)
         };
+
+        if host == "localhost" {
+            if let Some(addr) = self.localhost_addr {
+                return Ok((addr, port));
+            }
+        }
 
         let host = if host.starts_with('[') && host.ends_with(']') {
             // host is [ipv6] format
@@ -141,6 +149,7 @@ impl Dns {
         // Perform actual DNS lookup, either on the original (host, port), or
         // on the (host, port) specified with `--connect-to`.
         let addrs = self
+            .dns
             .resolver
             .lookup_ip(host)
             .await
@@ -216,6 +225,8 @@ pub struct Client {
     pub proxy_http_version: http::Version,
     pub proxy_headers: http::header::HeaderMap,
     pub dns: Dns,
+    /// First system-resolved localhost address; None uses the resolver's IP strategy.
+    pub localhost_addr: Option<std::net::IpAddr>,
     pub timeout: Option<std::time::Duration>,
     pub connect_timeout: std::time::Duration,
     pub redirect_limit: usize,
@@ -265,6 +276,7 @@ impl Default for Client {
                 resolver,
                 connect_to: Vec::new(),
             },
+            localhost_addr: None,
             timeout: None,
             connect_timeout: std::time::Duration::from_secs(5),
             redirect_limit: 0,
@@ -464,7 +476,7 @@ impl Client {
         let mut rng = rand::rng();
         let url = self.request_generator.url_generator.generate(&mut rng)?;
         // It automatically caches the result
-        self.dns.lookup(&url, &mut rng).await?;
+        self.lookup(&url, &mut rng).await?;
         Ok(())
     }
 
@@ -508,7 +520,7 @@ impl Client {
         let timeout_duration = self.connect_timeout;
 
         if url.scheme() == "https" {
-            let addr = self.dns.lookup(url, rng).await?;
+            let addr = self.lookup(url, rng).await?;
             let dns_lookup = Instant::now();
             // If we do not put a timeout here then the connections attempts will
             // linger long past the configured timeout
@@ -548,7 +560,7 @@ impl Client {
             };
         }
         // HTTP
-        let addr = self.dns.lookup(url, rng).await?;
+        let addr = self.lookup(url, rng).await?;
         let dns_lookup = Instant::now();
         let stream =
             tokio::time::timeout(timeout_duration, tokio::net::TcpStream::connect(addr)).await;
