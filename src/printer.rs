@@ -781,8 +781,13 @@ fn ms(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use float_cmp::assert_approx_eq;
+    use http::StatusCode;
+    use rand::SeedableRng;
 
     use super::*;
+    use crate::client::{ConnectionTime, RequestResult};
+    use crate::pcg64si::Pcg64Si;
+    use crate::result_data::ResultData;
 
     #[test]
     fn test_percentile_iter() {
@@ -801,5 +806,53 @@ mod tests {
         assert_approx_eq!(&[f64], &[result[6].0, result[6].1], &[99.0, 30_f64]);
         assert_approx_eq!(&[f64], &[result[7].0, result[7].1], &[99.9, 30_f64]);
         assert_approx_eq!(&[f64], &[result[8].0, result[8].1], &[99.99, 30_f64]);
+    }
+
+    fn equal_latency_result(i: u64) -> RequestResult {
+        let start = Instant::now() + Duration::from_millis(i * 20);
+        RequestResult {
+            rng: Pcg64Si::seed_from_u64(i),
+            start_latency_correction: None,
+            start,
+            connection_time: Some(ConnectionTime {
+                dns_lookup: Duration::from_millis(1),
+                dialup: Duration::from_millis(2),
+            }),
+            first_byte: Some(start + Duration::from_millis(10)),
+            end: start + Duration::from_millis(50),
+            status: StatusCode::OK,
+            len_bytes: 11,
+        }
+    }
+
+    #[test]
+    fn json_histogram_keeps_count_when_latencies_are_equal() {
+        let mut res = ResultData::default();
+        let n = 4;
+        for i in 0..n {
+            res.push(Ok(equal_latency_result(i)));
+        }
+
+        let mut buf = Vec::new();
+        print_json(
+            &mut buf,
+            Instant::now(),
+            &res,
+            Duration::from_secs(1),
+            false,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+
+        let count = |key: &str| {
+            report[key]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!(count("responseTimeHistogram"), n, "{report}");
+        assert_eq!(count("firstByteHistogram"), n, "{report}");
     }
 }

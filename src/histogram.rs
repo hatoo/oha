@@ -1,8 +1,18 @@
 pub fn histogram(values: &[f64], bins: usize) -> Vec<(f64, usize)> {
     assert!(bins >= 2);
-    let mut bucket: Vec<usize> = vec![0; bins];
+    if values.is_empty() {
+        // Keep a finite edge. An empty input used to yield NaN labels.
+        return vec![(0.0, 0)];
+    }
     let min = values.iter().collect::<average::Min>().min();
     let max = values.iter().collect::<average::Max>().max();
+    // No spread: every sample belongs in one bucket. Repeating `min` once per
+    // bin makes JSON object keys identical, and the later zero-count bins
+    // overwrite the real count (`{"0.05": 0}` for four equal responses).
+    if min == max {
+        return vec![(min, values.len())];
+    }
+    let mut bucket: Vec<usize> = vec![0; bins];
     let step = (max - min) / (bins - 1) as f64;
 
     for &v in values {
@@ -83,5 +93,11 @@ mod tests {
             ]
         );
         assert_eq!(histogram(&values2, 2), vec![(1.0, 5), (10.0, 5)]);
+    }
+
+    #[test]
+    fn equal_values_stay_in_one_bucket() {
+        assert_eq!(histogram(&[0.05; 4], 11), vec![(0.05, 4)]);
+        assert_eq!(histogram(&[], 11), vec![(0.0, 0)]);
     }
 }
