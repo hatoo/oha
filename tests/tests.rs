@@ -5,7 +5,7 @@ use std::{
     fs::File,
     future::Future,
     io::Write,
-    net::Ipv6Addr,
+    net::{Ipv6Addr, ToSocketAddrs},
     str::FromStr,
     sync::{Arc, OnceLock},
 };
@@ -774,6 +774,74 @@ async fn test_connect_to() {
         get_host_with_connect_to("invalid.example.org").await,
         "invalid.example.org"
     )
+}
+
+#[rstest]
+#[case::system_default(None, false, false)]
+#[case::ipv4(Some("--ipv4"), false, false)]
+#[case::ipv6(Some("--ipv6"), false, false)]
+#[case::connect_to(Some("--connect-to"), false, false)]
+#[case::unrelated_connect_to(None, true, false)]
+#[case::localhost_connect_to(None, false, true)]
+#[case::localhost_connect_to_ipv4(Some("--ipv4"), false, true)]
+#[case::localhost_connect_to_ipv6(Some("--ipv6"), false, true)]
+#[tokio::test]
+async fn test_localhost_resolution(
+    #[case] option: Option<&str>,
+    #[case] unrelated_connect_to: bool,
+    #[case] localhost_connect_to: bool,
+) {
+    let addr = match option {
+        Some("--ipv4") | Some("--connect-to") => "127.0.0.1:0".parse().unwrap(),
+        Some("--ipv6") => "[::1]:0".parse().unwrap(),
+        _ => ("localhost", 0).to_socket_addrs().unwrap().next().unwrap(),
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requested_port = if localhost_connect_to { 80 } else { port };
+    let (tx, rx) = kanal::unbounded();
+    let app = Router::new().route(
+        "/",
+        get(move |headers: HeaderMap| async move {
+            tx.send(headers["host"].to_str().unwrap().to_owned())
+                .unwrap();
+            "Hello World"
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut args = vec![
+        "-n".to_owned(),
+        "1".to_owned(),
+        format!("http://localhost:{requested_port}/"),
+    ];
+    if let Some(option) = option {
+        args.push(option.to_owned());
+        if option == "--connect-to" {
+            args.push(format!("localhost:{port}:127.0.0.1:{port}"));
+        }
+    }
+    if unrelated_connect_to {
+        args.extend([
+            "--connect-to".to_owned(),
+            format!("example.org:80:localhost:{port}"),
+        ]);
+    }
+    if localhost_connect_to {
+        args.extend([
+            "--connect-to".to_owned(),
+            format!("localhost:{requested_port}:localhost:{port}"),
+        ]);
+    }
+    run(args).await;
+    server.abort();
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Some(if requested_port == 80 {
+            "localhost".to_owned()
+        } else {
+            format!("localhost:{requested_port}")
+        })
+    );
 }
 
 #[tokio::test]

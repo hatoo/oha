@@ -16,6 +16,7 @@ use result_data::ResultData;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
+    net::ToSocketAddrs,
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -557,18 +558,37 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
 
     let proxy_headers = opts.proxy_headers.into_iter().collect::<HeaderMap<_>>();
 
-    let ip_strategy = match (opts.ipv4, opts.ipv6) {
-        (false, false) => {
-            if cfg!(target_os = "macos") && (url.host_str() == Some("localhost")) {
-                // #784
-                // On macOS, localhost resolves to ::1 first, So web servers that bind to localhost tend to listen ipv6 only.
-                // So prefer ipv6 on macos for localhost.
+    let mut connect_to = opts.connect_to;
+    if !opts.ipv4 && !opts.ipv6 {
+        if url.host_str() == Some("localhost")
+            && !connect_to
+                .iter()
+                .any(|entry| entry.requested_host == "localhost")
+        {
+            let port = url.port_or_known_default().context("Port not found")?;
+            connect_to.push(ConnectToEntry {
+                requested_host: "localhost".to_owned(),
+                requested_port: port,
+                target_host: "localhost".to_owned(),
+                target_port: port,
+            });
+        }
 
-                hickory_resolver::config::LookupIpStrategy::Ipv6thenIpv4
-            } else {
-                hickory_resolver::config::LookupIpStrategy::Ipv4thenIpv6
+        // Match servers that bind to the first localhost address returned by the OS (#784).
+        for entry in &mut connect_to {
+            if entry.requested_host == "localhost" && entry.target_host == "localhost" {
+                let addr = ("localhost", entry.target_port)
+                    .to_socket_addrs()
+                    .context("Failed to resolve localhost")?
+                    .next()
+                    .context("No addresses found for localhost")?;
+                entry.target_host = addr.ip().to_string();
             }
         }
+    }
+
+    let ip_strategy = match (opts.ipv4, opts.ipv6) {
+        (false, false) => hickory_resolver::config::LookupIpStrategy::Ipv4thenIpv6,
         (true, false) => hickory_resolver::config::LookupIpStrategy::Ipv4Only,
         (false, true) => hickory_resolver::config::LookupIpStrategy::Ipv6Only,
         (true, true) => hickory_resolver::config::LookupIpStrategy::Ipv4AndIpv6,
@@ -612,7 +632,7 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         proxy_headers,
         dns: client::Dns {
             resolver,
-            connect_to: opts.connect_to,
+            connect_to,
         },
         timeout: opts.timeout.map(|d| d.into()),
         connect_timeout: opts.connect_timeout.into(),
