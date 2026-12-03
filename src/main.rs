@@ -16,6 +16,7 @@ use result_data::ResultData;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
+    net::ToSocketAddrs,
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -557,18 +558,22 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
 
     let proxy_headers = opts.proxy_headers.into_iter().collect::<HeaderMap<_>>();
 
-    let ip_strategy = match (opts.ipv4, opts.ipv6) {
-        (false, false) => {
-            if cfg!(target_os = "macos") && (url.host_str() == Some("localhost")) {
-                // #784
-                // On macOS, localhost resolves to ::1 first, So web servers that bind to localhost tend to listen ipv6 only.
-                // So prefer ipv6 on macos for localhost.
+    // Match servers that bind to the first localhost address returned by the OS (#784).
+    let localhost_addr = if !opts.ipv4 && !opts.ipv6 {
+        Some(
+            ("localhost", 0)
+                .to_socket_addrs()
+                .context("Failed to resolve localhost")?
+                .next()
+                .context("No addresses found for localhost")?
+                .ip(),
+        )
+    } else {
+        None
+    };
 
-                hickory_resolver::config::LookupIpStrategy::Ipv6thenIpv4
-            } else {
-                hickory_resolver::config::LookupIpStrategy::Ipv4thenIpv6
-            }
-        }
+    let ip_strategy = match (opts.ipv4, opts.ipv6) {
+        (false, false) => hickory_resolver::config::LookupIpStrategy::Ipv4thenIpv6,
         (true, false) => hickory_resolver::config::LookupIpStrategy::Ipv4Only,
         (false, true) => hickory_resolver::config::LookupIpStrategy::Ipv6Only,
         (true, true) => hickory_resolver::config::LookupIpStrategy::Ipv4AndIpv6,
@@ -614,6 +619,7 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
             resolver,
             connect_to: opts.connect_to,
         },
+        localhost_addr,
         timeout: opts.timeout.map(|d| d.into()),
         connect_timeout: opts.connect_timeout.into(),
         redirect_limit: opts.redirect,
