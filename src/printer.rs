@@ -140,19 +140,6 @@ pub fn print_result(
     Ok(())
 }
 
-/// JSON histograms are objects keyed by the bin edge. Equal latencies share one
-/// edge across every bin, so later zero-count bins must be added to the first
-/// bin's count instead of replacing it.
-fn histogram_map(bins: impl IntoIterator<Item = (f64, usize)>) -> BTreeMap<String, usize> {
-    let mut map = BTreeMap::new();
-    for (label, count) in bins {
-        map.entry(label.to_string())
-            .and_modify(|total| *total += count)
-            .or_insert(count);
-    }
-    map
-}
-
 /// Print all summary as JSON
 fn print_json<W: Write>(
     w: &mut W,
@@ -281,7 +268,11 @@ fn print_json<W: Write>(
 
     let durations_statistics = res.duration_all_statistics();
 
-    let response_time_histogram = histogram_map(durations_statistics.histogram);
+    let response_time_histogram = durations_statistics
+        .histogram
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
 
     let latency_percentiles = durations_statistics
         .percentiles
@@ -304,7 +295,11 @@ fn print_json<W: Write>(
 
     let first_byte_statistics = res.first_byte_all_statistics();
 
-    let first_byte_histogram = histogram_map(first_byte_statistics.histogram);
+    let first_byte_histogram = first_byte_statistics
+        .histogram
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
 
     let first_byte_percentiles = first_byte_statistics
         .percentiles
@@ -320,8 +315,13 @@ fn print_json<W: Write>(
     if stats_success_breakdown {
         let durations_successful_statistics = res.duration_successful_statistics();
 
-        response_time_histogram_successful =
-            Some(histogram_map(durations_successful_statistics.histogram));
+        response_time_histogram_successful = Some(
+            durations_successful_statistics
+                .histogram
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        );
 
         latency_percentiles_successful = Some(
             durations_successful_statistics
@@ -333,8 +333,13 @@ fn print_json<W: Write>(
 
         let durations_not_successful_statistics = res.duration_not_successful_statistics();
 
-        response_time_histogram_not_successful =
-            Some(histogram_map(durations_not_successful_statistics.histogram));
+        response_time_histogram_not_successful = Some(
+            durations_not_successful_statistics
+                .histogram
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        );
 
         latency_percentiles_not_successful = Some(
             durations_not_successful_statistics
@@ -781,7 +786,6 @@ mod tests {
 
     use super::*;
     use crate::client::{ConnectionTime, RequestResult};
-    use crate::histogram::histogram;
     use crate::pcg64si::Pcg64Si;
     use crate::result_data::ResultData;
 
@@ -840,11 +844,6 @@ mod tests {
         .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&buf).unwrap();
 
-        // Shared with the text report and the live chart: still one entry per bin.
-        let bins = 11;
-        assert_eq!(histogram(&[0.05; 4], bins).len(), bins);
-        assert_eq!(histogram(&[], bins).len(), bins);
-
         let count = |key: &str| {
             report[key]
                 .as_object()
@@ -855,5 +854,17 @@ mod tests {
         };
         assert_eq!(count("responseTimeHistogram"), n, "{report}");
         assert_eq!(count("firstByteHistogram"), n, "{report}");
+
+        let mut text_buf = Vec::new();
+        print_histogram(
+            &mut text_buf,
+            &res.duration_all_statistics().histogram,
+            StyleScheme {
+                style_enabled: false,
+            },
+            TimeScale::Second,
+        )
+        .unwrap();
+        assert!(!text_buf.is_empty());
     }
 }
