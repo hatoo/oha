@@ -1,8 +1,11 @@
 pub fn histogram(values: &[f64], bins: usize) -> Vec<(f64, usize)> {
     assert!(bins >= 2);
-    let mut bucket: Vec<usize> = vec![0; bins];
     let min = values.iter().collect::<average::Min>().min();
     let max = values.iter().collect::<average::Max>().max();
+    if min == max {
+        return vec![(min, values.len())];
+    }
+    let mut bucket: Vec<usize> = vec![0; bins];
     let step = (max - min) / (bins - 1) as f64;
 
     for &v in values {
@@ -83,5 +86,15 @@ mod tests {
             ]
         );
         assert_eq!(histogram(&values2, 2), vec![(1.0, 5), (10.0, 5)]);
+    }
+
+    #[test]
+    fn test_histogram_equal_and_empty_values() {
+        assert_eq!(histogram(&[0.05], 11), vec![(0.05, 1)]);
+        assert_eq!(histogram(&[0.05; 4], 11), vec![(0.05, 4)]);
+
+        let empty = histogram(&[], 11);
+        assert_eq!(empty.len(), 11);
+        assert!(empty.iter().all(|(k, v)| k.is_nan() && *v == 0));
     }
 }
