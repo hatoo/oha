@@ -186,7 +186,7 @@ impl Monitor {
                     .constraints(
                         [
                             Constraint::Length(3),
-                            Constraint::Length(8),
+                            Constraint::Length(9),
                             Constraint::Length(all.error_distribution().len() as u16 + 2),
                             Constraint::Fill(1),
                         ]
@@ -243,6 +243,11 @@ impl Monitor {
                     .map(|r| r.duration().as_secs_f64())
                     .collect();
 
+                let last_1_first_byte: MinMaxMean = last_1_timescale
+                    .iter()
+                    .filter_map(|r| r.first_byte.map(|fb| (fb - r.start).as_secs_f64()))
+                    .collect();
+
                 let stats_text = vec![
                     Line::from(format!("Requests : {}", last_1_timescale.len())),
                     Line::from(vec![Span::styled(
@@ -257,6 +262,10 @@ impl Monitor {
                         format!("Average: {:.4} secs", last_1_minmaxmean.mean(),),
                         Style::default().fg(colors.light_blue.unwrap_or(Color::Reset)),
                     )]),
+                    Line::from(format!(
+                        "First byte (avg): {:.4} secs",
+                        last_1_first_byte.mean()
+                    )),
                     Line::from(format!(
                         "Data: {:.2}",
                         Byte::from_u64(
