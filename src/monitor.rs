@@ -1,3 +1,4 @@
+use average::Mean;
 use byte_unit::Byte;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use hyper::http;
@@ -243,7 +244,7 @@ impl Monitor {
                     .map(|r| r.duration().as_secs_f64())
                     .collect();
 
-                let last_1_first_byte: MinMaxMean = last_1_timescale
+                let last_1_first_byte: Mean = last_1_timescale
                     .iter()
                     .filter_map(|r| r.first_byte.map(|fb| (fb - r.start).as_secs_f64()))
                     .collect();
