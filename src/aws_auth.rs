@@ -6,7 +6,7 @@ use hyper::{
     header::{self, HeaderName},
 };
 use thiserror::Error;
-use url::Url;
+use url::{Position, Url};
 
 pub struct AwsSignatureConfig {
     pub access_key: String,
@@ -55,9 +55,11 @@ impl AwsSignatureConfig {
             .unwrap();
 
         if !headers.contains_key(header::HOST) {
-            let host = url
-                .host_str()
-                .ok_or_else(|| AwsSignatureError::NoHost(url.clone()))?;
+            if !url.has_host() {
+                return Err(AwsSignatureError::NoHost(url.clone()));
+            }
+            // Keep a non-default port, as in the unsigned request
+            let host = &url[Position::BeforeHost..Position::AfterPort];
             headers.insert(
                 header::HOST,
                 host.parse()

@@ -103,3 +103,60 @@ impl RequestGenerator {
         Ok((url, req))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use super::*;
+
+    #[test]
+    fn aws_sigv4_signs_host_with_port() {
+        for version in [Version::HTTP_11, Version::HTTP_2] {
+            for (url, host) in [
+                ("http://localhost:9000/bucket", "localhost:9000"),
+                ("http://user:pass@[::1]:9000/bucket", "[::1]:9000"),
+                ("https://example.com:443/bucket", "example.com"),
+            ] {
+                let generator = RequestGenerator {
+                    url_generator: url_generator::UrlGenerator::new_static(url.parse().unwrap()),
+                    https: url.starts_with("https"),
+                    http_proxy: None,
+                    method: Method::GET,
+                    version,
+                    headers: HeaderMap::new(),
+                    body_generator: BodyGenerator::Static(Bytes::new()),
+                    aws_config: Some(
+                        AwsSignatureConfig::new("key", "secret", "aws:amz:us-east-1:s3", None)
+                            .unwrap(),
+                    ),
+                };
+                let (url, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+                let mut headers = req.headers().clone();
+                assert_eq!(headers[http::header::HOST], host);
+
+                // The signature must cover the same Host value that is sent
+                let authorization = headers.remove(http::header::AUTHORIZATION).unwrap();
+                let datetime = chrono::NaiveDateTime::parse_from_str(
+                    headers["x-amz-date"].to_str().unwrap(),
+                    "%Y%m%dT%H%M%SZ",
+                )
+                .unwrap()
+                .and_utc();
+                let expected = aws_sign_v4::AwsSign::new(
+                    "GET",
+                    url.as_str(),
+                    &datetime,
+                    &headers,
+                    "us-east-1",
+                    "key",
+                    "secret",
+                    "s3",
+                    b"",
+                )
+                .sign();
+                assert_eq!(authorization.to_str().unwrap(), expected);
+            }
+        }
+    }
+}
