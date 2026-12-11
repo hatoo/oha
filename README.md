@@ -276,6 +276,17 @@ oha <-z or -n> -c <number of concurrent connections> -q <query per seconds> --la
     With `--latency-correction`, latency is measured from the time the request was scheduled, so the waiting time is included.
     It has no effect unless `-q` or `--burst-delay` is set.
 
+## Test a specific content encoding
+
+Use `-H` to override the default `accept-encoding` header. For example, to compare gzip and Brotli responses:
+
+```sh
+oha -n 100 http://localhost:3000 -H "accept-encoding: gzip"
+oha -n 100 http://localhost:3000 -H "accept-encoding: br"
+```
+
+`--disable-compression` disables compression support; it does not select a particular encoding for comparison.
+
 ## Burst feature
 
 You can use `--burst-delay` along with `--burst-rate` option to introduce delay between a defined number of requests.
