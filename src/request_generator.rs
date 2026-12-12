@@ -63,20 +63,30 @@ impl RequestGenerator {
     ) -> Result<(Cow<'_, Url>, hyper::Request<Full<Bytes>>), RequestGenerationError> {
         let url = self.url_generator.generate(rng)?;
         let body = self.generate_body(rng);
+        let version = self
+            .http_proxy
+            .as_ref()
+            .map(|proxy| proxy.version)
+            .unwrap_or(self.version);
+        let uri = if version == Version::HTTP_2
+            && !url[url::Position::BeforeUsername..url::Position::BeforeHost].is_empty()
+        {
+            // HTTP/2 derives :authority from the request URI.
+            Cow::Owned(format!(
+                "{}{}",
+                &url[..url::Position::BeforeUsername],
+                &url[url::Position::BeforeHost..],
+            ))
+        } else if !self.is_http1() || self.http_proxy.is_some() {
+            Cow::Borrowed(url.as_str())
+        } else {
+            Cow::Borrowed(&url[url::Position::BeforePath..])
+        };
 
         let mut builder = hyper::Request::builder()
-            .uri(if !self.is_http1() || self.http_proxy.is_some() {
-                &url[..]
-            } else {
-                &url[url::Position::BeforePath..]
-            })
+            .uri(uri.as_ref())
             .method(self.method.clone())
-            .version(
-                self.http_proxy
-                    .as_ref()
-                    .map(|p| p.version)
-                    .unwrap_or(self.version),
-            );
+            .version(version);
 
         let mut headers = self.headers.clone();
 
@@ -130,6 +140,34 @@ mod tests {
         };
         let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
         assert_eq!(req.headers()[http::header::HOST], "localhost:9000");
+    }
+
+    #[test]
+    fn http2_uri_excludes_userinfo() {
+        for via_proxy in [false, true] {
+            let generator = RequestGenerator {
+                url_generator: url_generator::UrlGenerator::new_static(
+                    "http://user:pass@[::1]:9000/path?q=value".parse().unwrap(),
+                ),
+                https: false,
+                http_proxy: via_proxy.then(|| Proxy {
+                    headers: HeaderMap::new(),
+                    version: Version::HTTP_2,
+                }),
+                method: Method::GET,
+                version: if via_proxy {
+                    Version::HTTP_11
+                } else {
+                    Version::HTTP_2
+                },
+                headers: HeaderMap::new(),
+                body_generator: BodyGenerator::Static(Bytes::new()),
+                aws_config: None,
+            };
+            let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+            assert_eq!(req.version(), Version::HTTP_2);
+            assert_eq!(req.uri(), "http://[::1]:9000/path?q=value");
+        }
     }
 
     #[test]
