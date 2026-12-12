@@ -68,10 +68,10 @@ impl RequestGenerator {
             .as_ref()
             .map(|proxy| proxy.version)
             .unwrap_or(self.version);
-        let uri = if version == Version::HTTP_2
+        let uri = if (version == Version::HTTP_2 || self.version == Version::HTTP_3)
             && !url[url::Position::BeforeUsername..url::Position::BeforeHost].is_empty()
         {
-            // HTTP/2 derives :authority from the request URI.
+            // HTTP/2 and HTTP/3 derive :authority from the request URI.
             Cow::Owned(format!(
                 "{}{}",
                 &url[..url::Position::BeforeUsername],

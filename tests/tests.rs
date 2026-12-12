@@ -1221,6 +1221,37 @@ async fn test_http_versions() {
 }
 
 #[cfg(feature = "http3")]
+#[tokio::test]
+async fn test_http3_authority_excludes_userinfo() {
+    let (tx, rx) = kanal::unbounded();
+    let endpoint = common::bind_h3_server().unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        common::h3_server(tx, endpoint).await.unwrap();
+    });
+
+    run([
+        "--http-version",
+        "3",
+        "--insecure",
+        "-n",
+        "1",
+        &format!("https://user:pass@127.0.0.1:{port}/path?q=value"),
+    ])
+    .await;
+
+    let req = rx.try_recv().unwrap().unwrap();
+    assert_eq!(
+        req.uri().authority().unwrap().as_str(),
+        format!("127.0.0.1:{port}")
+    );
+    assert_eq!(
+        req.uri().path_and_query().unwrap().as_str(),
+        "/path?q=value"
+    );
+}
+
+#[cfg(feature = "http3")]
 #[rstest]
 #[case::debug(&["--debug"])]
 #[case::fast(&["--no-tui"])]
