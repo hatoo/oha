@@ -92,9 +92,13 @@ impl RequestGenerator {
         }
 
         if self.version < Version::HTTP_2 {
-            headers
-                .entry(http::header::HOST)
-                .or_insert_with(|| http::header::HeaderValue::from_str(url.authority()).unwrap());
+            // `Url::authority()` includes userinfo, which must not be sent in Host
+            headers.entry(http::header::HOST).or_insert_with(|| {
+                http::header::HeaderValue::from_str(
+                    &url[url::Position::BeforeHost..url::Position::AfterPort],
+                )
+                .unwrap()
+            });
         }
 
         *builder.headers_mut().unwrap() = headers;
@@ -109,6 +113,24 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
 
     use super::*;
+
+    #[test]
+    fn host_header_excludes_userinfo() {
+        let generator = RequestGenerator {
+            url_generator: url_generator::UrlGenerator::new_static(
+                "http://user:pass@localhost:9000/path".parse().unwrap(),
+            ),
+            https: false,
+            http_proxy: None,
+            method: Method::GET,
+            version: Version::HTTP_11,
+            headers: HeaderMap::new(),
+            body_generator: BodyGenerator::Static(Bytes::new()),
+            aws_config: None,
+        };
+        let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+        assert_eq!(req.headers()[http::header::HOST], "localhost:9000");
+    }
 
     #[test]
     fn aws_sigv4_signs_host_with_port() {

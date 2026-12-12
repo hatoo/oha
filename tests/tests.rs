@@ -297,6 +297,25 @@ async fn get_host_with_connect_to(host: &'static str) -> String {
     rx.try_recv().unwrap().unwrap()
 }
 
+#[tokio::test]
+async fn test_host_header_excludes_userinfo() {
+    let (tx, rx) = kanal::unbounded();
+    let app = Router::new().route(
+        "/",
+        get(|header: HeaderMap| async move {
+            tx.send(header.get("host").unwrap().to_str().unwrap().to_string())
+                .unwrap();
+            "Hello World"
+        }),
+    );
+    let (listener, port) = bind_port_localhost().await;
+    tokio::spawn(async { axum::serve(listener, app).await });
+
+    run(["-n", "1", &format!("http://user:pass@localhost:{port}/")]).await;
+
+    assert_eq!(rx.try_recv().unwrap().unwrap(), format!("localhost:{port}"));
+}
+
 async fn get_host_with_connect_to_ipv6_target(host: &'static str) -> String {
     let (tx, rx) = kanal::unbounded();
     let app = Router::new().route(

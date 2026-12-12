@@ -975,7 +975,9 @@ impl Client {
         if url.authority() != request_url.authority() {
             request.headers_mut().insert(
                 http::header::HOST,
-                http::HeaderValue::from_str(url.authority())?,
+                http::HeaderValue::from_str(
+                    &url[url::Position::BeforeHost..url::Position::AfterPort],
+                )?,
             );
         }
         *request.uri_mut() = if self.proxy_url.is_some() && url.scheme() == "http" {
