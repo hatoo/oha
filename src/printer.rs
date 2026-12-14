@@ -501,9 +501,12 @@ fn print_summary<W: Write>(
     // Determine timescale automatically
     let timescale = if let Some(timescale) = time_unit {
         timescale
-    } else {
+    } else if latency_stat.max().is_finite() {
         // Use max latency (slowest request)
         TimeScale::from_f64_summary(latency_stat.max())
+    } else {
+        // No successful requests, so fall back to total duration
+        TimeScale::from_f64_summary(total_duration.as_secs_f64())
     };
     writeln!(
         w,
@@ -785,7 +788,7 @@ mod tests {
     use rand::SeedableRng;
 
     use super::*;
-    use crate::client::{ConnectionTime, RequestResult};
+    use crate::client::{ClientError, ConnectionTime, RequestResult};
     use crate::pcg64si::Pcg64Si;
     use crate::result_data::ResultData;
 
@@ -866,5 +869,25 @@ mod tests {
         )
         .unwrap();
         assert!(!text_buf.is_empty());
+    }
+
+    #[test]
+    fn summary_uses_total_duration_timescale_without_successful_requests() {
+        let mut res = ResultData::default();
+        res.push(Err(ClientError::Timeout));
+
+        let mut buf = Vec::new();
+        print_summary(
+            &mut buf,
+            &res,
+            Duration::from_millis(2500),
+            true,
+            false,
+            None,
+        )
+        .unwrap();
+        let output = String::from_utf8(buf).unwrap();
+
+        assert!(output.contains("  Total:\t2.5000 sec\n"), "{output}");
     }
 }
