@@ -80,7 +80,7 @@ struct Opts {
         short = 'c',
         default_value = "50"
     )]
-    n_connections: usize,
+    n_connections: std::num::NonZeroUsize,
     #[arg(
         help = "Number of parallel requests to send on HTTP/2. `oha` will run c * p concurrent workers in total.",
         short = 'p',
@@ -158,7 +158,7 @@ Note: If qps is specified, burst will be ignored",
     #[arg(help = "No realtime tui", long = "no-tui")]
     no_tui: bool,
     #[arg(help = "Frame per second for tui.", default_value = "16", long = "fps")]
-    fps: usize,
+    fps: std::num::NonZeroU32,
     #[arg(
         help = "HTTP method",
         short = 'm',
@@ -975,7 +975,7 @@ impl Opts {
         } else if let Some(duration) = self.duration {
             WorkMode::Until {
                 duration: duration.into(),
-                n_connections: self.n_connections,
+                n_connections: self.n_connections.get(),
                 n_http2_parallel: self.n_http2_parallel.get(),
                 query_limit: match self.query_per_second {
                     Some(0f64) | None => self.burst_duration.map(|burst_duration| {
@@ -990,7 +990,7 @@ impl Opts {
                 wait_ongoing_requests_after_deadline: self.wait_ongoing_requests_after_deadline,
             }
         } else {
-            let mut n_connections = self.n_connections;
+            let mut n_connections = self.n_connections.get();
             let max_useful = self.n_requests.div_ceil(self.n_http2_parallel.get());
             if n_connections > max_useful {
                 n_connections = max_useful;
@@ -1088,6 +1088,8 @@ mod tests {
             &["-q", "NaN"],
             &["-q=-1"],
             &["--burst-delay", "1s", "--burst-rate", "0"],
+            &["-c", "0"],
+            &["--fps", "0"],
         ] {
             let args = ["oha"].iter().chain(args).chain(&["http://example.com"]);
             assert!(Opts::try_parse_from(args).is_err());
