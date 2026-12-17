@@ -56,7 +56,7 @@ pub struct Monitor {
     // When started
     pub start: std::time::Instant,
     // Frame per second of TUI
-    pub fps: usize,
+    pub fps: std::num::NonZeroU32,
     pub disable_color: bool,
     pub time_unit: Option<TimeScale>,
 }
@@ -449,7 +449,7 @@ impl Monitor {
                 }
             }
 
-            let per_frame = std::time::Duration::from_secs(1) / self.fps as u32;
+            let per_frame = std::time::Duration::from_secs(1) / self.fps.get();
             let elapsed = frame_start.elapsed();
             if per_frame > elapsed {
                 tokio::time::sleep(per_frame - elapsed).await;
