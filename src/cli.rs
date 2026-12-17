@@ -11,16 +11,22 @@ pub fn parse_header(s: &str) -> Result<(HeaderName, HeaderValue), anyhow::Error>
 
 pub fn parse_n_requests(s: &str) -> Result<usize, String> {
     let s = s.trim().to_lowercase();
-    if let Some(num) = s.strip_suffix('k') {
+    let n = if let Some(num) = s.strip_suffix('k') {
         num.parse::<f64>()
             .map(|n| (n * 1000_f64) as usize)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?
     } else if let Some(num) = s.strip_suffix('m') {
         num.parse::<f64>()
             .map(|n| (n * 1_000_000_f64) as usize)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?
     } else {
-        s.parse::<usize>().map_err(|e| e.to_string())
+        s.parse::<usize>().map_err(|e| e.to_string())?
+    };
+
+    if n == 0 {
+        Err("must be greater than 0".to_string())
+    } else {
+        Ok(n)
     }
 }
 

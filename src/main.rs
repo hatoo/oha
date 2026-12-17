@@ -1090,6 +1090,8 @@ mod tests {
             &["--burst-delay", "1s", "--burst-rate", "0"],
             &["-c", "0"],
             &["--fps", "0"],
+            &["-n", "0"],
+            &["-n", "0k"],
         ] {
             let args = ["oha"].iter().chain(args).chain(&["http://example.com"]);
             assert!(Opts::try_parse_from(args).is_err());
