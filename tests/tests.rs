@@ -1796,6 +1796,25 @@ async fn test_mtls() {
 }
 
 #[tokio::test]
+async fn test_urls_from_file_empty() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args([
+            OsStr::new("--no-tui"),
+            OsStr::new("--urls-from-file"),
+            tmp.path().as_os_str(),
+        ])
+        .output()
+        .await
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("No valid URLs found"), "{stderr}");
+}
+
+#[tokio::test]
 async fn test_body_path_lines() {
     let body = "0\n1\n2";
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
