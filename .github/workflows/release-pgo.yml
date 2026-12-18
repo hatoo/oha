@@ -31,6 +31,12 @@ jobs:
             release_name: oha-windows-amd64-pgo.exe
             target: x86_64-pc-windows-msvc
             additional_args: ""
+          # aarch64-pc-windows-msvc PGO profiles are malformed: https://github.com/rust-lang/rust/issues/150123
+#          - os: windows-11-arm
+#            artifact_name: oha.exe
+#            release_name: oha-windows-arm64-pgo.exe
+#            target: aarch64-pc-windows-msvc
+#            additional_args: ""
 #          - os: macos-14-large
 #            artifact_name: oha
 #            release_name: oha-macos-amd64-pgo

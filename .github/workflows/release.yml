@@ -27,6 +27,12 @@ jobs:
             target: x86_64-pc-windows-msvc
             additional_args: ""
             use_cross: false
+          - os: windows-11-arm
+            artifact_name: oha.exe
+            release_name: oha-windows-arm64.exe
+            target: aarch64-pc-windows-msvc
+            additional_args: ""
+            use_cross: false
           - os: macos-latest
             artifact_name: oha
             release_name: oha-macos-amd64
