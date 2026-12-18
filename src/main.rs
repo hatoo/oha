@@ -419,6 +419,7 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
             .filter(|line| !line.trim().is_empty())
             .map(|url_str| Url::parse(&url_str))
             .collect::<Result<Vec<_>, _>>()?;
+        anyhow::ensure!(!urls.is_empty(), url_generator::UrlGeneratorError::NoURLs());
         UrlGenerator::new_multi_static(urls)
     } else {
         UrlGenerator::new_static(Url::parse(&url)?)
