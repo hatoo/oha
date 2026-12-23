@@ -30,6 +30,17 @@ pub fn parse_n_requests(s: &str) -> Result<usize, String> {
     }
 }
 
+pub fn parse_duration(s: &str) -> Result<humantime::Duration, String> {
+    let duration = s
+        .parse::<humantime::Duration>()
+        .map_err(|e| e.to_string())?;
+    if duration.is_zero() {
+        Err("must be greater than 0".to_string())
+    } else {
+        Ok(duration)
+    }
+}
+
 pub fn parse_qps(s: &str) -> Result<f64, String> {
     let qps = s.parse::<f64>().map_err(|e| e.to_string())?;
     if qps.is_finite() && qps >= 0.0 {

@@ -94,7 +94,8 @@ You can change this behavior with `-w` option.
 Currently, on HTTP/2, When the duration is reached, ongoing requests are waited. `-w` option is ignored.
 Examples: -z 10s -z 3m.",
         short = 'z',
-        conflicts_with = "n_requests"
+        conflicts_with = "n_requests",
+        value_parser = cli::parse_duration,
     )]
     duration: Option<Duration>,
     #[arg(
@@ -1093,6 +1094,7 @@ mod tests {
             &["--fps", "0"],
             &["-n", "0"],
             &["-n", "0k"],
+            &["-z", "0s"],
         ] {
             let args = ["oha"].iter().chain(args).chain(&["http://example.com"]);
             assert!(Opts::try_parse_from(args).is_err());
