@@ -1620,6 +1620,14 @@ async fn test_json_schema(#[case] success_breakdown: bool) {
 
     let output_json = std::fs::read_to_string(&temp_path).unwrap();
     let value: serde_json::Value = serde_json::from_str(&output_json).unwrap();
+    if let Some(props) = schema_value.get("properties").and_then(|p| p.as_object()) {
+        for key in value.as_object().unwrap().keys() {
+            assert!(
+                props.contains_key(key),
+                "output key {key} is not declared in schema.json"
+            );
+        }
+    }
     if validator.validate(&value).is_err() {
         for error in validator.iter_errors(&value) {
             eprintln!("{error}");
