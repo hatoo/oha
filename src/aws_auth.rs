@@ -75,10 +75,18 @@ impl AwsSignatureConfig {
         headers.remove(header::AUTHORIZATION);
 
         //remove and store headers in a vec from unsignable_headers
-        let removed_headers: Vec<(header::HeaderName, header::HeaderValue)> = UNSIGNABLE_HEADERS
-            .iter()
-            .filter_map(|k| headers.remove(k).map(|v| (k.clone(), v)))
-            .collect();
+        let removed_headers: Vec<(header::HeaderName, Vec<header::HeaderValue>)> =
+            UNSIGNABLE_HEADERS
+                .iter()
+                .filter_map(|k| {
+                    let values: Vec<_> = headers.get_all(k).iter().cloned().collect();
+                    if values.is_empty() {
+                        return None;
+                    }
+                    headers.remove(k);
+                    Some((k.clone(), values))
+                })
+                .collect();
 
         headers.insert(
             header::CONTENT_LENGTH,
@@ -100,8 +108,10 @@ impl AwsSignatureConfig {
         let signature = aws_sign.sign();
 
         //insert headers
-        for (key, value) in removed_headers {
-            headers.insert(key, value);
+        for (key, values) in removed_headers {
+            for value in values {
+                headers.append(key.clone(), value);
+            }
         }
 
         headers.insert(
@@ -136,5 +146,35 @@ impl AwsSignatureConfig {
             region: parts[0].to_string(),
             service: parts[1].to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_request_preserves_all_values_of_unsignable_headers() {
+        let config =
+            AwsSignatureConfig::new("key", "secret", "aws:amz:us-east-1:s3", None).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, "text/html".parse().unwrap());
+        headers.append(header::ACCEPT, "application/json".parse().unwrap());
+
+        config
+            .sign_request(
+                "GET",
+                &mut headers,
+                &Url::parse("http://localhost:9000/bucket").unwrap(),
+                &Bytes::new(),
+            )
+            .unwrap();
+
+        assert!(
+            headers
+                .get_all(header::ACCEPT)
+                .iter()
+                .eq(["text/html", "application/json"])
+        );
     }
 }
