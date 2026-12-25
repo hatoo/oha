@@ -416,7 +416,8 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
 
         let urls: Vec<Url> = reader
             .lines()
-            .map_while(Result::ok)
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
             .filter(|line| !line.trim().is_empty())
             .map(|url_str| Url::parse(&url_str))
             .collect::<Result<Vec<_>, _>>()?;
