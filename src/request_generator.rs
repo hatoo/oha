@@ -68,10 +68,11 @@ impl RequestGenerator {
             .as_ref()
             .map(|proxy| proxy.version)
             .unwrap_or(self.version);
-        let uri = if (version == Version::HTTP_2 || self.version == Version::HTTP_3)
+        let uri = if (!self.is_http1() || self.http_proxy.is_some())
             && !url[url::Position::BeforeUsername..url::Position::BeforeHost].is_empty()
         {
-            // HTTP/2 and HTTP/3 derive :authority from the request URI.
+            // HTTP/2 and HTTP/3 derive :authority from the request URI, and
+            // absolute-form request targets sent to a proxy must not contain userinfo.
             Cow::Owned(format!(
                 "{}{}",
                 &url[..url::Position::BeforeUsername],
@@ -168,6 +169,27 @@ mod tests {
             assert_eq!(req.version(), Version::HTTP_2);
             assert_eq!(req.uri(), "http://[::1]:9000/path?q=value");
         }
+    }
+
+    #[test]
+    fn http1_proxy_uri_excludes_userinfo() {
+        let generator = RequestGenerator {
+            url_generator: url_generator::UrlGenerator::new_static(
+                Url::parse("http://user:pass@example.com:8080/path?q=1").unwrap(),
+            ),
+            https: false,
+            http_proxy: Some(Proxy {
+                headers: HeaderMap::new(),
+                version: Version::HTTP_11,
+            }),
+            method: Method::GET,
+            version: Version::HTTP_11,
+            headers: HeaderMap::new(),
+            body_generator: BodyGenerator::Static(Bytes::new()),
+            aws_config: None,
+        };
+        let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+        assert_eq!(req.uri(), "http://example.com:8080/path?q=1");
     }
 
     #[test]
