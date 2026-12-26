@@ -61,7 +61,10 @@ static GLOBAL: Jemalloc = Jemalloc;
 #[command(arg_required_else_help(true))]
 #[command(styles = clap_cargo::style::CLAP_STYLING)]
 struct Opts {
-    #[arg(help = "Target URL or file with multiple URLs.")]
+    #[arg(
+        help = "Target URL or file with multiple URLs.",
+        required_unless_present = "completions"
+    )]
     url: Option<String>,
 
     #[arg(long = "completions", hide = true)]
@@ -1081,6 +1084,15 @@ mod tests {
         assert!(
             Opts::try_parse_from(["oha", "--worker-threads", "-1", "http://example.com"]).is_err()
         );
+    }
+
+    #[test]
+    fn test_url_is_required() {
+        let err = Opts::try_parse_from(["oha", "-n", "100"]).err().unwrap();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+
+        // `--completions` works without a URL.
+        assert!(Opts::try_parse_from(["oha", "--completions", "bash"]).is_ok());
     }
 
     #[test]
