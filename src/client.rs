@@ -2797,6 +2797,10 @@ pub mod fast {
             _ = tokio::time::sleep_until(dead_line.into()) => {
             }
             _ = tokio::signal::ctrl_c() => {
+                // The task above may not be listening yet
+                if qps.is_some() {
+                    token.cancel();
+                }
             }
         }
 
