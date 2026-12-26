@@ -1193,6 +1193,55 @@ async fn test_qps_idle_connections_at_deadline(#[case] args: &[&str]) {
     assert_eq!(report["errorDistribution"], serde_json::json!({}));
 }
 
+#[rstest]
+#[tokio::test]
+async fn test_qps_request_ongoing_at_deadline(
+    #[values(false, true)] http2: bool,
+    #[values(false, true)] latency_correction: bool,
+    #[values(false, true)] wait: bool,
+) {
+    let (listener, port) = bind_port().await;
+    let app = Router::new().route(
+        "/",
+        get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            "ok"
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"));
+    command.args(["--no-tui", "--output-format", "json"]);
+    command.args(["-z", "1s", "-q", "1", "-c", "1"]);
+    if http2 {
+        command.arg("--http2");
+    }
+    if latency_correction {
+        command.arg("--latency-correction");
+    }
+    if wait {
+        command.arg("-w");
+    }
+    let output = command
+        .arg(format!("http://127.0.0.1:{port}/"))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    server.abort();
+    assert!(output.status.success(), "{:?}", output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let (status, error) = if wait {
+        (serde_json::json!({"200": 1}), serde_json::json!({}))
+    } else {
+        (
+            serde_json::json!({}),
+            serde_json::json!({"aborted due to deadline": 1}),
+        )
+    };
+    assert_eq!(report["statusCodeDistribution"], status);
+    assert_eq!(report["errorDistribution"], error);
+}
+
 #[cfg(unix)]
 #[rstest]
 #[case::fixed_number(&["-n", "1000", "-q", "100"])]
