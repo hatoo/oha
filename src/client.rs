@@ -48,6 +48,31 @@ fn can_reuse_connection(from: &Url, to: &Url) -> bool {
     from.scheme() == to.scheme() && from.authority() == to.authority()
 }
 
+/// Request target for a redirect: absolute-form through an HTTP proxy,
+/// origin-form otherwise.
+fn redirect_request_uri(
+    url: &Url,
+    via_http_proxy: bool,
+) -> Result<http::Uri, http::uri::InvalidUri> {
+    if via_http_proxy && url.scheme() == "http" {
+        // Full URL in request() for HTTP proxy. Absolute-form request
+        // targets must not contain userinfo, same as the initial request
+        // built in RequestGenerator::generate.
+        if url[url::Position::BeforeUsername..url::Position::BeforeHost].is_empty() {
+            url.as_str().parse()
+        } else {
+            format!(
+                "{}{}",
+                &url[..url::Position::BeforeUsername],
+                &url[url::Position::BeforeHost..],
+            )
+            .parse()
+        }
+    } else {
+        url[url::Position::BeforePath..].parse()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionTime {
     pub dns_lookup: std::time::Duration,
@@ -980,12 +1005,7 @@ impl Client {
                 )?,
             );
         }
-        *request.uri_mut() = if self.proxy_url.is_some() && url.scheme() == "http" {
-            // Full URL in request() for HTTP proxy
-            url.as_str().parse()?
-        } else {
-            url[url::Position::BeforePath..].parse()?
-        };
+        *request.uri_mut() = redirect_request_uri(&url, self.proxy_url.is_some())?;
         if self.proxy_url.is_some()
             && request.uri().scheme_str() == Some("http")
             && let Some(authority) = request.uri().authority()
@@ -2690,5 +2710,20 @@ mod redirect_reuse_tests {
         assert!(can_reuse_connection(&u("http://b/x"), &u("http://b/y")));
         assert!(!can_reuse_connection(&u("http://b/x"), &u("https://b/y")));
         assert!(!can_reuse_connection(&u("http://a/x"), &u("http://b/y")));
+    }
+
+    #[test]
+    fn redirect_uri_through_proxy_excludes_userinfo() {
+        let url = Url::parse("http://user:pass@example.com:8080/path?q=1").unwrap();
+        assert_eq!(
+            redirect_request_uri(&url, true).unwrap(),
+            "http://example.com:8080/path?q=1"
+        );
+        assert_eq!(redirect_request_uri(&url, false).unwrap(), "/path?q=1");
+        let url = Url::parse("http://example.com/path").unwrap();
+        assert_eq!(
+            redirect_request_uri(&url, true).unwrap(),
+            "http://example.com/path"
+        );
     }
 }
