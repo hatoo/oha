@@ -34,10 +34,16 @@ pub fn store(
     for request in request_records {
         // The request URI is path-only for HTTP/1.x, so store the generated URL.
         let url = client.generate_request(&mut request.rng.clone()).unwrap().0;
+        // Credentials must not end up in the database file.
+        let url = format!(
+            "{}{}",
+            &url[..url::Position::BeforeUsername],
+            &url[url::Position::BeforeHost..],
+        );
         affected_rows += t.execute(
             "INSERT INTO oha (url, start, start_latency_correction, end, duration, status, len_bytes, run) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             (
-                url.to_string(),
+                url,
                 (request.start - start).as_secs_f64(),
                 request.start_latency_correction.map(|d| (d - start).as_secs_f64()),
                 (request.end - start).as_secs_f64(),
@@ -59,6 +65,7 @@ mod test_db {
     use rand::SeedableRng;
 
     use super::*;
+    use crate::url_generator::UrlGenerator;
 
     #[test]
     fn test_store() {
@@ -88,5 +95,41 @@ mod test_db {
             .query_row("SELECT url FROM oha LIMIT 1", (), |row| row.get(0))
             .unwrap();
         assert_eq!(url, "http://example.com/");
+    }
+
+    #[test]
+    fn test_store_strips_userinfo() {
+        for version in [
+            hyper::Version::HTTP_11,
+            hyper::Version::HTTP_2,
+            hyper::Version::HTTP_3,
+        ] {
+            let mut client = Client::default();
+            client.request_generator.version = version;
+            client.request_generator.url_generator = UrlGenerator::new_static(
+                "http://user:pass@example.com:8080/path?q=1"
+                    .parse()
+                    .unwrap(),
+            );
+            let start = std::time::Instant::now();
+            let record = RequestResult {
+                rng: SeedableRng::seed_from_u64(0),
+                status: hyper::StatusCode::OK,
+                len_bytes: 100,
+                start_latency_correction: None,
+                start,
+                connection_time: None,
+                first_byte: None,
+                end: start,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let db_url = dir.path().join("oha.db");
+            store(&client, db_url.to_str().unwrap(), start, &[record], 0).unwrap();
+            let url: String = Connection::open(&db_url)
+                .unwrap()
+                .query_row("SELECT url FROM oha", (), |row| row.get(0))
+                .unwrap();
+            assert_eq!(url, "http://example.com:8080/path?q=1", "{version:?}");
+        }
     }
 }
