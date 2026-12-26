@@ -680,6 +680,17 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         .as_secs();
     let start = std::time::Instant::now();
 
+    // `-q` also has an optimized worker, except for HTTP/3. Burst doesn't have it.
+    let is_fast = |query_limit: &Option<client::QueryLimit>| {
+        no_tui
+            && match query_limit {
+                None => true,
+                Some(client::QueryLimit::Qps(_)) => http_version != http::Version::HTTP_3,
+                Some(client::QueryLimit::Burst(..)) => false,
+            }
+    };
+    let fast_qps = opts.query_per_second.filter(|qps| *qps != 0.0);
+
     let data_collect_future: Pin<Box<dyn std::future::Future<Output = (ResultData, PrintConfig)>>> =
         match work_mode {
             WorkMode::Debug => {
@@ -691,15 +702,17 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
                 n_requests,
                 n_connections,
                 n_http2_parallel,
-                query_limit: None,
-                latency_correction: _,
-            } if no_tui => {
+                query_limit,
+                latency_correction,
+            } if is_fast(&query_limit) => {
                 // Use optimized worker of no_tui mode.
                 let (result_tx, result_rx) = kanal::unbounded();
 
                 client::fast::work(
                     client.clone(),
                     result_tx,
+                    fast_qps,
+                    latency_correction,
                     n_requests,
                     n_connections,
                     n_http2_parallel,
@@ -719,16 +732,19 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
                 duration,
                 n_connections,
                 n_http2_parallel,
-                query_limit: None,
-                latency_correction: _,
+                query_limit,
+                latency_correction,
                 wait_ongoing_requests_after_deadline,
-            } if no_tui => {
+            } if is_fast(&query_limit) => {
                 // Use optimized worker of no_tui mode.
                 let (result_tx, result_rx) = kanal::unbounded();
 
                 client::fast::work_until(
                     client.clone(),
                     result_tx,
+                    fast_qps,
+                    latency_correction,
+                    start,
                     start + duration,
                     n_connections,
                     n_http2_parallel,

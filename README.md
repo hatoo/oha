@@ -241,7 +241,7 @@ Options:
 
 # Performance
 
-`oha` uses faster implementation when `--no-tui` option is set and both `-q` and `--burst-delay` are not set because it can avoid overhead to gather data realtime.
+`oha` uses faster implementation when `--no-tui` option is set and `--burst-delay` is not set because it can avoid overhead to gather data realtime. With HTTP/3, `-q` must not be set either.
 
 # Output
 

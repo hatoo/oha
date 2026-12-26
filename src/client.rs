@@ -2205,17 +2205,22 @@ pub async fn work_until_with_qps_latency_correction(
 
 /// Optimized workers for `--no-tui` mode
 pub mod fast {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        time::{Duration, Instant},
     };
 
     use rand::SeedableRng;
+    use tokio_util::sync::CancellationToken;
 
     use crate::{
         client::{
-            ClientError, ClientStateHttp1, ClientStateHttp2, HttpWorkType, is_cancel_error,
-            is_hyper_error, set_connection_time, setup_http2,
+            ClientError, ClientStateHttp1, ClientStateHttp2, HttpWorkType, RequestResult,
+            is_cancel_error, is_hyper_error, set_connection_time, set_start_latency_correction,
+            setup_http2,
         },
         pcg64si::Pcg64Si,
         result_data::ResultData,
@@ -2223,10 +2228,81 @@ pub mod fast {
 
     use super::Client;
 
+    /// Decides when each request is sent. Shared by all threads.
+    ///
+    /// The n-th call of `next` gets the n-th slot, so `qps` is the total rate of all threads and
+    /// a slot is taken by the first connection that is free, without a task that feeds a queue.
+    struct Schedule {
+        start: Instant,
+        qps: Option<f64>,
+        latency_correction: bool,
+        n_tasks: Option<usize>,
+        /// Only needed when the workers are not cancelled at the deadline
+        dead_line: Option<Instant>,
+        counter: AtomicUsize,
+    }
+
+    impl Schedule {
+        /// Wait for the next slot and return the start time for latency correction, if enabled.
+        /// `None` when there are no more requests to send or `token` is cancelled while waiting.
+        async fn next(&self, token: &CancellationToken) -> Option<Option<Instant>> {
+            if self.qps.is_none() && self.n_tasks.is_none() {
+                return Some(None);
+            }
+
+            let i = self.counter.fetch_add(1, Ordering::Relaxed);
+            if self.n_tasks.is_some_and(|n| i >= n) {
+                return None;
+            }
+            let Some(qps) = self.qps else {
+                return Some(None);
+            };
+
+            let slot = |i: usize| self.start + Duration::from_secs_f64(i as f64 * 1f64 / qps);
+            let at = slot(i);
+            if let Some(dead_line) = self.dead_line {
+                // Same as the workers without `fast`: only with latency correction,
+                // the first slot at or after the deadline is dropped.
+                let last = if self.latency_correction {
+                    at
+                } else {
+                    slot(i.saturating_sub(1))
+                };
+                if last >= dead_line {
+                    return None;
+                }
+            }
+            let wait = async {
+                if at > Instant::now() {
+                    tokio::time::sleep_until(at.into()).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => return None,
+                _ = wait => {}
+            }
+            // Don't count the timer's resolution of 1ms as latency, but do count any longer delay.
+            Some(
+                self.latency_correction
+                    .then(|| Instant::now().min(at + Duration::from_millis(1))),
+            )
+        }
+    }
+
+    fn correct_start(res: &mut Result<RequestResult, ClientError>, start: Option<Instant>) {
+        if let Some(start) = start {
+            set_start_latency_correction(res, start);
+        }
+    }
+
     /// Run n tasks by m workers
+    #[allow(clippy::too_many_arguments)]
     pub async fn work(
         client: Arc<Client>,
         report_tx: kanal::Sender<ResultData>,
+        qps: Option<f64>,
+        latency_correction: bool,
         n_tasks: usize,
         n_connections: usize,
         n_http_parallel: usize,
@@ -2246,7 +2322,14 @@ pub mod fast {
             return;
         }
 
-        let counter = Arc::new(AtomicIsize::new(n_tasks as isize));
+        let schedule = Arc::new(Schedule {
+            start: Instant::now(),
+            qps,
+            latency_correction,
+            n_tasks: Some(n_tasks),
+            dead_line: None,
+            counter: AtomicUsize::new(0),
+        });
         let num_threads = worker_threads.get();
         let connections = (0..num_threads).filter_map(|i| {
             let num_connection = n_connections / num_threads
@@ -2261,7 +2344,7 @@ pub mod fast {
                 None
             }
         });
-        let token = tokio_util::sync::CancellationToken::new();
+        let token = CancellationToken::new();
 
         let handles = match client.work_type() {
             #[cfg(feature = "http3")]
@@ -2270,20 +2353,20 @@ pub mod fast {
                 connections
                     .map(|num_connections| {
                         let report_tx = report_tx.clone();
-                        let counter = counter.clone();
+                        let schedule = schedule.clone();
                         let client = client.clone();
                         let rt = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
                             .build()
                             .unwrap();
-                        let token = token.clone();
+                        let token = token.child_token();
 
                         std::thread::spawn(move || {
                             let client = client.clone();
                             let local = tokio::task::LocalSet::new();
                             for _ in 0..num_connections {
                                 let report_tx = report_tx.clone();
-                                let counter = counter.clone();
+                                let schedule = schedule.clone();
                                 let client = client.clone();
                                 let token = token.clone();
                                 local.spawn_local(Box::pin(async move {
@@ -2292,7 +2375,11 @@ pub mod fast {
                                     let mut rng: Pcg64Si = SeedableRng::from_rng(&mut rand::rng());
                                     loop {
                                         let client = client.clone();
-                                        match setup_http2(&client, &mut rng).await {
+                                        let setup = tokio::select! {
+                                            setup = setup_http2(&client, &mut rng) => setup,
+                                            _ = token.cancelled() => break,
+                                        };
+                                        match setup {
                                             Ok((connection_time, send_request)) => {
                                                 let futures = (0..n_http_parallel)
                                                     .map(|_| {
@@ -2302,7 +2389,7 @@ pub mod fast {
                                                             ),
                                                             send_request: send_request.clone(),
                                                         };
-                                                        let counter = counter.clone();
+                                                        let schedule = schedule.clone();
                                                         let client = client.clone();
                                                         let report_tx = report_tx.clone();
                                                         let token = token.clone();
@@ -2311,9 +2398,8 @@ pub mod fast {
                                                                 ResultData::default();
 
                                                             let work = async {
-                                                                while counter
-                                                                    .fetch_sub(1, Ordering::Relaxed)
-                                                                    > 0
+                                                                while let Some(start) =
+                                                                    schedule.next(&token).await
                                                                 {
                                                                     let mut res = client
                                                                         .work_http2(
@@ -2328,6 +2414,7 @@ pub mod fast {
                                                                         &mut res,
                                                                         connection_time,
                                                                     );
+                                                                    correct_start(&mut res, start);
 
                                                                     result_data.push(res);
 
@@ -2373,7 +2460,8 @@ pub mod fast {
                                                 }
                                             }
                                             Err(err) => {
-                                                if counter.fetch_sub(1, Ordering::Relaxed) > 0 {
+                                                // Consume a task
+                                                if schedule.next(&token).await.is_some() {
                                                     has_err = true;
                                                     result_data_err.push(Err(err));
                                                 } else {
@@ -2396,20 +2484,20 @@ pub mod fast {
             HttpWorkType::H1 => connections
                 .map(|num_connection| {
                     let report_tx = report_tx.clone();
-                    let counter = counter.clone();
+                    let schedule = schedule.clone();
                     let client = client.clone();
                     let rt = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
                         .unwrap();
 
-                    let token = token.clone();
+                    let token = token.child_token();
                     std::thread::spawn(move || {
                         let local = tokio::task::LocalSet::new();
 
                         for _ in 0..num_connection {
                             let report_tx = report_tx.clone();
-                            let counter = counter.clone();
+                            let schedule = schedule.clone();
                             let client = client.clone();
                             let token = token.clone();
                             local.spawn_local(Box::pin(async move {
@@ -2419,8 +2507,9 @@ pub mod fast {
                                     _ = token.cancelled() => {}
                                     _ = async {
                                         let mut client_state = ClientStateHttp1::default();
-                                        while counter.fetch_sub(1, Ordering::Relaxed) > 0 {
-                                            let res = client.work_http1(&mut client_state).await;
+                                        while let Some(start) = schedule.next(&token).await {
+                                            let mut res = client.work_http1(&mut client_state).await;
+                                            correct_start(&mut res, start);
                                             let is_cancel = is_cancel_error(&res);
                                             result_data.push(res);
                                             if is_cancel {
@@ -2451,9 +2540,13 @@ pub mod fast {
     }
 
     /// Run until dead_line by n workers
+    #[allow(clippy::too_many_arguments)]
     pub async fn work_until(
         client: Arc<Client>,
         report_tx: kanal::Sender<ResultData>,
+        qps: Option<f64>,
+        latency_correction: bool,
+        start: std::time::Instant,
         dead_line: std::time::Instant,
         n_connections: usize,
         n_http_parallel: usize,
@@ -2478,6 +2571,14 @@ pub mod fast {
         let num_threads = worker_threads.get();
 
         let is_end = Arc::new(AtomicBool::new(false));
+        let schedule = Arc::new(Schedule {
+            start,
+            qps,
+            latency_correction,
+            n_tasks: None,
+            dead_line: wait_ongoing_requests_after_deadline.then_some(dead_line),
+            counter: AtomicUsize::new(0),
+        });
         let connections = (0..num_threads).filter_map(|i| {
             let num_connection = n_connections / num_threads
                 + (if (n_connections % num_threads) > i {
@@ -2491,7 +2592,7 @@ pub mod fast {
                 None
             }
         });
-        let token = tokio_util::sync::CancellationToken::new();
+        let token = CancellationToken::new();
         let handles = match client.work_type() {
             #[cfg(feature = "http3")]
             HttpWorkType::H3 => unreachable!(),
@@ -2504,8 +2605,9 @@ pub mod fast {
                         .enable_all()
                         .build()
                         .unwrap();
-                    let token = token.clone();
+                    let token = token.child_token();
                     let is_end = is_end.clone();
+                    let schedule = schedule.clone();
 
                     std::thread::spawn(move || {
                         let client = client.clone();
@@ -2515,13 +2617,22 @@ pub mod fast {
                             let client = client.clone();
                             let token = token.clone();
                             let is_end = is_end.clone();
+                            let schedule = schedule.clone();
                             local.spawn_local(Box::pin(async move {
                                 let mut has_err = false;
                                 let mut result_data_err = ResultData::default();
                                 let mut rng: Pcg64Si = SeedableRng::from_rng(&mut rand::rng());
                                 loop {
                                     let client = client.clone();
-                                    match setup_http2(&client, &mut rng).await {
+                                    let setup = tokio::select! {
+                                        setup = setup_http2(&client, &mut rng) => setup,
+                                        _ = token.cancelled() => {
+                                            has_err = true;
+                                            result_data_err.push(Err(ClientError::Deadline));
+                                            break;
+                                        }
+                                    };
+                                    match setup {
                                         Ok((connection_time, send_request)) => {
                                             let futures = (0..n_http_parallel)
                                                 .map(|_| {
@@ -2533,11 +2644,12 @@ pub mod fast {
                                                     let report_tx = report_tx.clone();
                                                     let token = token.clone();
                                                     let is_end = is_end.clone();
+                                                    let schedule = schedule.clone();
                                                     tokio::task::spawn_local(async move {
                                                         let mut result_data = ResultData::default();
 
                                                         let work = async {
-                                                            loop {
+                                                            while let Some(start) = schedule.next(&token).await {
                                                                 let mut res = client
                                                                     .work_http2(&mut client_state)
                                                                     .await;
@@ -2547,6 +2659,7 @@ pub mod fast {
                                                                     &mut res,
                                                                     connection_time,
                                                                 );
+                                                                correct_start(&mut res, start);
 
                                                                 result_data.push(res);
 
@@ -2554,9 +2667,12 @@ pub mod fast {
                                                                     return is_cancel;
                                                                 }
                                                             }
+                                                            true
                                                         };
 
                                                         let is_cancel = tokio::select! {
+                                                            // Don't report a deadline if no request is ongoing
+                                                            biased;
                                                             is_cancel = work => {
                                                                 is_cancel
                                                             }
@@ -2592,6 +2708,10 @@ pub mod fast {
                                             }
                                         }
                                         Err(err) => {
+                                            // Consume a task
+                                            if schedule.next(&token).await.is_none() {
+                                                break;
+                                            }
                                             has_err = true;
                                             result_data_err.push(Err(err));
                                             if is_end.load(Ordering::Relaxed) {
@@ -2615,19 +2735,21 @@ pub mod fast {
                 .map(|num_connection| {
                     let report_tx = report_tx.clone();
                     let is_end = is_end.clone();
+                    let schedule = schedule.clone();
                     let client = client.clone();
                     let rt = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
                         .unwrap();
 
-                    let token = token.clone();
+                    let token = token.child_token();
                     std::thread::spawn(move || {
                         let local = tokio::task::LocalSet::new();
 
                         for _ in 0..num_connection {
                             let report_tx = report_tx.clone();
                             let is_end = is_end.clone();
+                            let schedule = schedule.clone();
                             let client = client.clone();
                             let token = token.clone();
                             local.spawn_local(Box::pin(async move {
@@ -2635,8 +2757,9 @@ pub mod fast {
 
                                 let work = async {
                                     let mut client_state = ClientStateHttp1::default();
-                                    loop {
-                                        let res = client.work_http1(&mut client_state).await;
+                                    while let Some(start) = schedule.next(&token).await {
+                                        let mut res = client.work_http1(&mut client_state).await;
+                                        correct_start(&mut res, start);
                                         let is_cancel = is_cancel_error(&res);
                                         result_data.push(res);
                                         if is_cancel || is_end.load(Ordering::Relaxed) {
@@ -2646,6 +2769,8 @@ pub mod fast {
                                 };
 
                                 tokio::select! {
+                                    // Don't report a deadline if no request is ongoing
+                                    biased;
                                     _ = work => {
                                     }
                                     _ = token.cancelled() => {
@@ -2660,10 +2785,22 @@ pub mod fast {
                 })
                 .collect::<Vec<_>>(),
         };
+        if qps.is_some() {
+            // Connections may be waiting for a slot far ahead, so always stop them on Ctrl+C
+            let token = token.clone();
+            tokio::spawn(async move {
+                tokio::signal::ctrl_c().await.unwrap();
+                token.cancel();
+            });
+        }
         tokio::select! {
             _ = tokio::time::sleep_until(dead_line.into()) => {
             }
             _ = tokio::signal::ctrl_c() => {
+                // The task above may not be listening yet
+                if qps.is_some() {
+                    token.cancel();
+                }
             }
         }
 

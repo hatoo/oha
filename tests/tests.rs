@@ -1087,6 +1087,35 @@ async fn test_query_limit_with_time_limit() {
     assert_eq!(test_request_count(&["-z", "2s", "-q", "1.75"]).await, 4);
 }
 
+#[rstest]
+#[case::http1(&[])]
+#[case::http2(&["--http2", "-p", "2"])]
+#[case::latency_correction(&["--latency-correction"])]
+#[case::http2_latency_correction(&["--http2", "-p", "2", "--latency-correction"])]
+#[tokio::test]
+async fn test_qps_is_shared_by_threads(#[case] args: &[&str]) {
+    // The slots are at 0, 0.1, ..., 1.1sec. The run would be shorter if each thread had its own rate.
+    let mut args = args.to_vec();
+    args.extend(["-n", "12", "-q", "10", "-c", "4", "--worker-threads", "4"]);
+    let start = std::time::Instant::now();
+    assert_eq!(test_request_count(&args).await, 12);
+    assert!(start.elapsed() >= std::time::Duration::from_millis(1100));
+}
+
+#[rstest]
+// The slot at 2.285sec is still used because the previous one is before the deadline
+#[case(&["-q", "1.75"], 5)]
+#[case(&["-q", "1.75", "--latency-correction"], 4)]
+// The slot at 2sec is exactly at the deadline
+#[case(&["-q", "1"], 3)]
+#[case(&["-q", "1", "--latency-correction"], 2)]
+#[tokio::test]
+async fn test_qps_wait_ongoing_requests(#[case] args: &[&str], #[case] expected: usize) {
+    let mut args = args.to_vec();
+    args.extend(["-z", "2s", "-w", "--worker-threads", "4"]);
+    assert_eq!(test_request_count(&args).await, expected);
+}
+
 #[tokio::test]
 async fn test_worker_threads_fast_mode() {
     // --no-tui fixed-count runs go through the fast-mode workers; pinning the
@@ -1138,9 +1167,89 @@ async fn test_result_collection_single_worker(#[case] latency_correction: bool) 
     assert_eq!(report["statusCodeDistribution"]["200"], 20);
 }
 
-#[cfg(unix)]
+#[rstest]
+#[case::http1(&[])]
+#[case::http2(&["--http2"])]
 #[tokio::test]
-async fn test_result_collection_ctrl_c() {
+async fn test_qps_idle_connections_at_deadline(#[case] args: &[&str]) {
+    let (listener, port) = bind_port().await;
+    let app = Router::new().route("/", get(|| async { "ok" }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    // The slots are at 0, 0.8 and 1.6sec. No request is ongoing at the deadline.
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args(["--no-tui", "--output-format", "json"])
+        .args(["-z", "1200ms", "-q", "1.25", "-c", "10"])
+        .args(args)
+        .arg(format!("http://127.0.0.1:{port}/"))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    server.abort();
+    assert!(output.status.success(), "{:?}", output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["statusCodeDistribution"]["200"], 2);
+    // Waiting for the next slot is not an aborted request
+    assert_eq!(report["errorDistribution"], serde_json::json!({}));
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_qps_request_ongoing_at_deadline(
+    #[values(false, true)] http2: bool,
+    #[values(false, true)] latency_correction: bool,
+    #[values(false, true)] wait: bool,
+) {
+    let (listener, port) = bind_port().await;
+    let app = Router::new().route(
+        "/",
+        get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            "ok"
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"));
+    command.args(["--no-tui", "--output-format", "json"]);
+    command.args(["-z", "1s", "-q", "1", "-c", "1"]);
+    if http2 {
+        command.arg("--http2");
+    }
+    if latency_correction {
+        command.arg("--latency-correction");
+    }
+    if wait {
+        command.arg("-w");
+    }
+    let output = command
+        .arg(format!("http://127.0.0.1:{port}/"))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    server.abort();
+    assert!(output.status.success(), "{:?}", output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let (status, error) = if wait {
+        (serde_json::json!({"200": 1}), serde_json::json!({}))
+    } else {
+        (
+            serde_json::json!({}),
+            serde_json::json!({"aborted due to deadline": 1}),
+        )
+    };
+    assert_eq!(report["statusCodeDistribution"], status);
+    assert_eq!(report["errorDistribution"], error);
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::fixed_number(&["-n", "1000", "-q", "100"])]
+#[case::until(&["-z", "1h", "-q", "100"])]
+#[case::until_wait(&["-z", "1h", "-q", "100", "-w"])]
+#[case::burst(&["-n", "1000", "--burst-delay", "10ms", "--burst-rate", "1"])]
+#[tokio::test]
+async fn test_result_collection_ctrl_c(#[case] args: &[&str]) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let count = Arc::new(AtomicUsize::new(0));
@@ -1171,13 +1280,10 @@ async fn test_result_collection_ctrl_c() {
             "json",
             "--worker-threads",
             "1",
-            "-n",
-            "1000",
-            "-q",
-            "100",
             "-c",
             "1",
         ])
+        .args(args)
         .arg(format!("http://127.0.0.1:{port}/"))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1200,6 +1306,51 @@ async fn test_result_collection_ctrl_c() {
     assert!(output.status.success(), "{:?}", output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["statusCodeDistribution"]["200"], 10);
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::fixed_number(&["-n", "10", "-q", "10"])]
+#[case::until(&["-z", "1h", "-q", "10"])]
+#[case::until_wait(&["-z", "1h", "-q", "10", "-w"])]
+#[tokio::test]
+async fn test_ctrl_c_during_http2_setup(#[case] args: &[&str]) {
+    use tokio::io::AsyncReadExt;
+
+    // A proxy that never replies to CONNECT
+    let (listener, port) = bind_port().await;
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args(["--no-tui", "--output-format", "json", "--http2", "-c", "1"])
+        .args(["-x", &format!("http://127.0.0.1:{port}")])
+        .args(args)
+        .arg("https://127.0.0.1/")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut buf = [0; 7];
+    let _stream = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.read_exact(&mut buf).await.unwrap();
+        stream
+    })
+    .await
+    .expect("oha did not connect to the proxy");
+    assert_eq!(&buf, b"CONNECT");
+    // The signal handler is installed after the workers are started
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // SAFETY: the child is still owned and has not been reaped.
+    assert_eq!(
+        unsafe { libc::kill(child.id().unwrap() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .expect("Ctrl+C did not stop oha")
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
 }
 
 #[tokio::test]
