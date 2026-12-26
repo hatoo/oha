@@ -3,7 +3,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use hyper::{
     HeaderMap,
-    header::{self, HeaderName},
+    header::{self, HeaderName, HeaderValue},
 };
 use thiserror::Error;
 use url::{Position, Url};
@@ -74,22 +74,30 @@ impl AwsSignatureConfig {
 
         headers.remove(header::AUTHORIZATION);
 
-        //remove and store headers in a vec from unsignable_headers
-        let removed_headers: Vec<(header::HeaderName, header::HeaderValue)> = UNSIGNABLE_HEADERS
-            .iter()
-            .filter_map(|k| headers.remove(k).map(|v| (k.clone(), v)))
-            .collect();
-
         headers.insert(
             header::CONTENT_LENGTH,
             body.len().to_string().parse().unwrap(),
         );
 
+        // A repeated header is signed as a single comma-separated value
+        let mut signed_headers = HeaderMap::new();
+        for name in headers.keys().filter(|k| !UNSIGNABLE_HEADERS.contains(k)) {
+            let values: Vec<&[u8]> = headers
+                .get_all(name)
+                .iter()
+                .map(|v| v.as_bytes().trim_ascii())
+                .collect();
+            signed_headers.insert(
+                name,
+                HeaderValue::from_bytes(&values.join(&b","[..])).unwrap(),
+            );
+        }
+
         let aws_sign = aws_sign_v4::AwsSign::new(
             method,
             url.as_str(),
             &datetime,
-            headers,
+            &signed_headers,
             &self.region,
             &self.access_key,
             &self.secret_key,
@@ -98,11 +106,6 @@ impl AwsSignatureConfig {
         );
 
         let signature = aws_sign.sign();
-
-        //insert headers
-        for (key, value) in removed_headers {
-            headers.insert(key, value);
-        }
 
         headers.insert(
             header::AUTHORIZATION,

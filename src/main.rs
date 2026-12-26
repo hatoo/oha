@@ -554,9 +554,8 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
             headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
         }
 
-        for (k, v) in opts.headers.into_iter() {
-            headers.insert(k, v);
-        }
+        // Replaces the values set above, but keeps repeated headers
+        headers.extend(opts.headers.into_iter().collect::<HeaderMap>());
 
         headers
     };
