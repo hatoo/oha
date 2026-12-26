@@ -1,4 +1,11 @@
-use std::{borrow::Cow, string::FromUtf8Error};
+use std::{
+    borrow::Cow,
+    string::FromUtf8Error,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use rand::prelude::*;
 use rand_regex::Regex;
@@ -9,6 +16,7 @@ use url::{ParseError, Url};
 pub enum UrlGenerator {
     Static(Url),
     MultiStatic(Vec<Url>),
+    Sequential(Vec<Url>, Arc<AtomicUsize>),
     Dynamic(Regex),
 }
 
@@ -39,7 +47,24 @@ impl UrlGenerator {
     }
 
     pub fn generate<R: Rng>(&self, rng: &mut R) -> Result<Cow<'_, Url>, UrlGeneratorError> {
+        self.generate_at(rng, 0)
+    }
+
+    // Only actual requests advance the sequence, not connection setup or replay.
+    pub fn next_index(&self) -> usize {
         match self {
+            Self::Sequential(_, next) => next.fetch_add(1, Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+
+    pub fn generate_at<R: Rng>(
+        &self,
+        rng: &mut R,
+        index: usize,
+    ) -> Result<Cow<'_, Url>, UrlGeneratorError> {
+        match self {
+            Self::Sequential(urls, _) => Ok(Cow::Borrowed(&urls[index % urls.len()])),
             Self::Static(url) => Ok(Cow::Borrowed(url)),
             Self::MultiStatic(urls) => {
                 if let Some(random_url) = urls.choose(rng) {

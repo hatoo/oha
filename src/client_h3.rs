@@ -149,7 +149,8 @@ impl Client {
         client_state: &mut ClientStateHttp3,
     ) -> Result<RequestResult, ClientError> {
         let do_req = async {
-            let (_url, request, rng) = self.generate_request(&mut client_state.rng)?;
+            let url_index = self.request_generator.url_generator.next_index();
+            let (_url, request, rng) = self.generate_request(&mut client_state.rng, url_index)?;
             let start = std::time::Instant::now();
             let connection_time: Option<ConnectionTime> = None;
             let mut first_byte: Option<std::time::Instant> = None;
@@ -188,6 +189,7 @@ impl Client {
 
             let result = RequestResult {
                 rng,
+                url_index,
                 start_latency_correction: None,
                 start,
                 first_byte,

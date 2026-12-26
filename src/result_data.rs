@@ -213,6 +213,7 @@ mod tests {
     ) -> Result<RequestResult, ClientError> {
         let now = Instant::now();
         Ok(RequestResult {
+            url_index: 0,
             rng: SeedableRng::seed_from_u64(0),
             start_latency_correction: None,
             start: now,
