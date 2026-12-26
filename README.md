@@ -141,6 +141,8 @@ Options:
           Generate URL by rand_regex crate but dot is disabled for each query e.g. http://127.0.0.1/[a-z][a-z][0-9]. Currently dynamic scheme, host and port with keep-alive do not work well. See https://docs.rs/rand_regex/latest/rand_regex/struct.Regex.html for details of syntax.
       --urls-from-file
           Read the URLs to query from a file
+      --sequential
+          Cycle through --urls-from-file in order instead of choosing randomly. Use -c 1 for serial requests.
       --max-repeat <MAX_REPEAT>
           A parameter for the '--rand-regex-url'. The max_repeat parameter gives the maximum extra repeat counts the x*, x+ and x{n,} operators will become. [default: 4]
       --dump-urls <DUMP_URLS>

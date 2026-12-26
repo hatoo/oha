@@ -60,8 +60,9 @@ impl RequestGenerator {
     pub fn generate<R: Rng>(
         &self,
         rng: &mut R,
+        url_index: usize,
     ) -> Result<(Cow<'_, Url>, hyper::Request<Full<Bytes>>), RequestGenerationError> {
-        let url = self.url_generator.generate(rng)?;
+        let url = self.url_generator.generate_at(rng, url_index)?;
         let body = self.generate_body(rng);
         let version = self
             .http_proxy
@@ -139,7 +140,9 @@ mod tests {
             body_generator: BodyGenerator::Static(Bytes::new()),
             aws_config: None,
         };
-        let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+        let (_, req) = generator
+            .generate(&mut StdRng::seed_from_u64(0), 0)
+            .unwrap();
         assert_eq!(req.headers()[http::header::HOST], "localhost:9000");
     }
 
@@ -165,7 +168,9 @@ mod tests {
                 body_generator: BodyGenerator::Static(Bytes::new()),
                 aws_config: None,
             };
-            let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+            let (_, req) = generator
+                .generate(&mut StdRng::seed_from_u64(0), 0)
+                .unwrap();
             assert_eq!(req.version(), Version::HTTP_2);
             assert_eq!(req.uri(), "http://[::1]:9000/path?q=value");
         }
@@ -188,7 +193,9 @@ mod tests {
             body_generator: BodyGenerator::Static(Bytes::new()),
             aws_config: None,
         };
-        let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+        let (_, req) = generator
+            .generate(&mut StdRng::seed_from_u64(0), 0)
+            .unwrap();
         assert_eq!(req.uri(), "http://example.com:8080/path?q=1");
     }
 
@@ -213,7 +220,9 @@ mod tests {
                             .unwrap(),
                     ),
                 };
-                let (url, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+                let (url, req) = generator
+                    .generate(&mut StdRng::seed_from_u64(0), 0)
+                    .unwrap();
                 let mut headers = req.headers().clone();
                 assert_eq!(headers[http::header::HOST], host);
 

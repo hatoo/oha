@@ -814,6 +814,7 @@ mod tests {
     fn equal_latency_result(i: u64) -> RequestResult {
         let start = Instant::now() + Duration::from_millis(i * 20);
         RequestResult {
+            url_index: 0,
             rng: Pcg64Si::seed_from_u64(i),
             start_latency_correction: None,
             start,

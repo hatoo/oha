@@ -1804,6 +1804,29 @@ async fn test_mtls() {
 }
 
 #[tokio::test]
+async fn test_urls_from_file_sequential() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let a = "http://127.0.0.1/first";
+    let b = "http://127.0.0.1/second";
+    writeln!(file, "{a}\n\n{b}").unwrap();
+
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args(["--urls-from-file", "--sequential", "--dump-urls", "5"])
+        .arg(file.path())
+        .output()
+        .await
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let dump = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(dump.lines().collect::<Vec<_>>(), [a, b, a, b, a]);
+}
+
+#[tokio::test]
 async fn test_urls_from_file_empty() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
 

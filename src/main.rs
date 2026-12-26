@@ -143,6 +143,14 @@ Note: If qps is specified, burst will be ignored",
     urls_from_file: bool,
 
     #[arg(
+        help = "Cycle through --urls-from-file in order instead of choosing randomly. Use -c 1 for serial requests.",
+        long,
+        requires = "urls_from_file",
+        conflicts_with = "rand_regex_url"
+    )]
+    sequential: bool,
+
+    #[arg(
         help = "A parameter for the '--rand-regex-url'. The max_repeat parameter gives the maximum extra repeat counts the x*, x+ and x{n,} operators will become.",
         default_value = "4",
         long,
@@ -424,7 +432,11 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
             .map(|url_str| Url::parse(&url_str))
             .collect::<Result<Vec<_>, _>>()?;
         anyhow::ensure!(!urls.is_empty(), url_generator::UrlGeneratorError::NoURLs());
-        UrlGenerator::new_multi_static(urls)
+        if opts.sequential {
+            UrlGenerator::Sequential(urls, Default::default())
+        } else {
+            UrlGenerator::new_multi_static(urls)
+        }
     } else {
         UrlGenerator::new_static(Url::parse(&url)?)
     };
@@ -432,7 +444,8 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
     if let Some(n) = opts.dump_urls {
         let mut rng = rand::rng();
         for _ in 0..n {
-            let url = url_generator.generate(&mut rng)?;
+            let index = url_generator.next_index();
+            let url = url_generator.generate_at(&mut rng, index)?;
             println!("{url}");
         }
         return Ok(());
@@ -1083,6 +1096,23 @@ mod tests {
         );
         assert!(
             Opts::try_parse_from(["oha", "--worker-threads", "-1", "http://example.com"]).is_err()
+        );
+    }
+
+    #[test]
+    fn test_sequential_requires_url_file() {
+        let opts = Opts::try_parse_from(["oha", "--urls-from-file", "urls.txt"]).unwrap();
+        assert!(!opts.sequential);
+        assert!(Opts::try_parse_from(["oha", "--sequential", "http://localhost"]).is_err());
+        assert!(
+            Opts::try_parse_from([
+                "oha",
+                "--sequential",
+                "--urls-from-file",
+                "--rand-regex-url",
+                "urls.txt",
+            ])
+            .is_err()
         );
     }
 
