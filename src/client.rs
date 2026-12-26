@@ -2262,13 +2262,13 @@ pub mod fast {
             let at = slot(i);
             if let Some(dead_line) = self.dead_line {
                 // Same as the workers without `fast`: only with latency correction,
-                // the first slot after the deadline is dropped.
+                // the first slot at or after the deadline is dropped.
                 let last = if self.latency_correction {
                     at
                 } else {
                     slot(i.saturating_sub(1))
                 };
-                if last > dead_line {
+                if last >= dead_line {
                     return None;
                 }
             }
@@ -2375,7 +2375,11 @@ pub mod fast {
                                     let mut rng: Pcg64Si = SeedableRng::from_rng(&mut rand::rng());
                                     loop {
                                         let client = client.clone();
-                                        match setup_http2(&client, &mut rng).await {
+                                        let setup = tokio::select! {
+                                            setup = setup_http2(&client, &mut rng) => setup,
+                                            _ = token.cancelled() => break,
+                                        };
+                                        match setup {
                                             Ok((connection_time, send_request)) => {
                                                 let futures = (0..n_http_parallel)
                                                     .map(|_| {
@@ -2620,7 +2624,15 @@ pub mod fast {
                                 let mut rng: Pcg64Si = SeedableRng::from_rng(&mut rand::rng());
                                 loop {
                                     let client = client.clone();
-                                    match setup_http2(&client, &mut rng).await {
+                                    let setup = tokio::select! {
+                                        setup = setup_http2(&client, &mut rng) => setup,
+                                        _ = token.cancelled() => {
+                                            has_err = true;
+                                            result_data_err.push(Err(ClientError::Deadline));
+                                            break;
+                                        }
+                                    };
+                                    match setup {
                                         Ok((connection_time, send_request)) => {
                                             let futures = (0..n_http_parallel)
                                                 .map(|_| {

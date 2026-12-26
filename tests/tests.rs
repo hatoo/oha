@@ -1104,12 +1104,15 @@ async fn test_qps_is_shared_by_threads(#[case] args: &[&str]) {
 
 #[rstest]
 // The slot at 2.285sec is still used because the previous one is before the deadline
-#[case(&[], 5)]
-#[case(&["--latency-correction"], 4)]
+#[case(&["-q", "1.75"], 5)]
+#[case(&["-q", "1.75", "--latency-correction"], 4)]
+// The slot at 2sec is exactly at the deadline
+#[case(&["-q", "1"], 3)]
+#[case(&["-q", "1", "--latency-correction"], 2)]
 #[tokio::test]
 async fn test_qps_wait_ongoing_requests(#[case] args: &[&str], #[case] expected: usize) {
     let mut args = args.to_vec();
-    args.extend(["-z", "2s", "-q", "1.75", "-w", "--worker-threads", "4"]);
+    args.extend(["-z", "2s", "-w", "--worker-threads", "4"]);
     assert_eq!(test_request_count(&args).await, expected);
 }
 
@@ -1254,6 +1257,51 @@ async fn test_result_collection_ctrl_c(#[case] args: &[&str]) {
     assert!(output.status.success(), "{:?}", output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["statusCodeDistribution"]["200"], 10);
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::fixed_number(&["-n", "10", "-q", "10"])]
+#[case::until(&["-z", "1h", "-q", "10"])]
+#[case::until_wait(&["-z", "1h", "-q", "10", "-w"])]
+#[tokio::test]
+async fn test_ctrl_c_during_http2_setup(#[case] args: &[&str]) {
+    use tokio::io::AsyncReadExt;
+
+    // A proxy that never replies to CONNECT
+    let (listener, port) = bind_port().await;
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args(["--no-tui", "--output-format", "json", "--http2", "-c", "1"])
+        .args(["-x", &format!("http://127.0.0.1:{port}")])
+        .args(args)
+        .arg("https://127.0.0.1/")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut buf = [0; 7];
+    let _stream = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.read_exact(&mut buf).await.unwrap();
+        stream
+    })
+    .await
+    .expect("oha did not connect to the proxy");
+    assert_eq!(&buf, b"CONNECT");
+    // The signal handler is installed after the workers are started
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // SAFETY: the child is still owned and has not been reaped.
+    assert_eq!(
+        unsafe { libc::kill(child.id().unwrap() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .expect("Ctrl+C did not stop oha")
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
 }
 
 #[tokio::test]
