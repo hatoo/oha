@@ -32,8 +32,8 @@ pub fn store(
     let mut affected_rows = 0;
 
     for request in request_records {
-        let req = client.generate_request(&mut request.rng.clone()).unwrap().1;
-        let url = req.uri();
+        // The request URI is path-only for HTTP/1.x, so store the generated URL.
+        let url = client.generate_request(&mut request.rng.clone()).unwrap().0;
         affected_rows += t.execute(
             "INSERT INTO oha (url, start, start_latency_correction, end, duration, status, len_bytes, run) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             (
@@ -79,7 +79,14 @@ mod test_db {
         };
         let test_vec = vec![test_val.clone(), test_val.clone()];
         let client = Client::default();
-        let result = store(&client, ":memory:", start, &test_vec, run);
+        let dir = tempfile::tempdir().unwrap();
+        let db_url = dir.path().join("oha.db");
+        let result = store(&client, db_url.to_str().unwrap(), start, &test_vec, run);
         assert_eq!(result.unwrap(), 2);
+        let url: String = Connection::open(&db_url)
+            .unwrap()
+            .query_row("SELECT url FROM oha LIMIT 1", (), |row| row.get(0))
+            .unwrap();
+        assert_eq!(url, "http://example.com/");
     }
 }
