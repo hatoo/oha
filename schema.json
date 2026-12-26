@@ -213,36 +213,36 @@
         "type": "integer"
       }
     },
-    "latencyPercentileSuccessful": {
+    "latencyPercentilesSuccessful": {
       "description": "Only present if `--stats-success-breakdown` argument is passed. The latency percentiles in seconds for successful requests",
       "type": "object",
       "properties": {
         "p10": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p25": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p50": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p75": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p90": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p95": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.9": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.99": {
-          "type": "number"
+          "type": ["number", "null"]
         }
       },
       "required": [
@@ -264,36 +264,36 @@
         "type": "integer"
       }
     },
-    "latencyPercentileNotSuccessful": {
+    "latencyPercentilesNotSuccessful": {
       "description": "Only present if `--stats-success-breakdown` argument is passed. The latency percentiles in seconds for not successful requests",
       "type": "object",
       "properties": {
         "p10": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p25": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p50": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p75": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p90": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p95": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.9": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.99": {
-          "type": "number"
+          "type": ["number", "null"]
         }
       },
       "required": [
