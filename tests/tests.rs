@@ -796,6 +796,28 @@ async fn test_chained_relative_redirects(#[case] cross_authority: bool) {
 }
 
 #[tokio::test]
+async fn test_redirect_ignores_location_on_non_3xx() {
+    let (listener, port) = bind_port().await;
+    let (tx, rx) = kanal::unbounded();
+    let app = Router::new()
+        .route(
+            "/items",
+            get(|| async { (http::StatusCode::CREATED, [("location", "/items/1")]) }),
+        )
+        .route(
+            "/items/1",
+            get(move || async move {
+                tx.send(()).unwrap();
+                "item"
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("http://127.0.0.1:{port}/items");
+    run(["-n", "1", "--redirect", "1", &url]).await;
+    assert_eq!(rx.try_recv().unwrap(), None);
+}
+
+#[tokio::test]
 async fn test_connect_to() {
     assert_eq!(
         get_host_with_connect_to("invalid.example.org").await,
