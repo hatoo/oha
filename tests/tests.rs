@@ -745,6 +745,25 @@ async fn test_query_rand_regex() {
     assert!(chars[2].is_ascii_lowercase());
 }
 
+#[test]
+fn test_rand_regex_url_escaped_dot() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args([
+            "--rand-regex-url",
+            "--dump-urls",
+            "1",
+            r"http://example\.com/[a]\.txt",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "http://example.com/a.txt\n"
+    );
+}
+
 #[tokio::test]
 async fn test_redirect() {
     for n in 1..=5 {
