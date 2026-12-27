@@ -401,10 +401,14 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
 
     let url_generator = if opts.rand_regex_url {
         // Almost URL has dot in domain, so disable dot in regex for convenience.
+        // A dot which is already escaped is left as it is.
+        let mut escaped = false;
         let dot_disabled: String = url
             .chars()
             .map(|c| {
-                if c == '.' {
+                let bare_dot = c == '.' && !escaped;
+                escaped = c == '\\' && !escaped;
+                if bare_dot {
                     regex_syntax::escape(".")
                 } else {
                     c.to_string()
