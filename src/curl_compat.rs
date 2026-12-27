@@ -110,6 +110,8 @@ impl FromStr for FormPart {
 
         let mut filename = None;
         let mut content_type = None;
+        // File parts get a type guessed from the path unless `type=` overrides it
+        let mut file_type = None;
         let data;
 
         // Check if this is a file upload (@filename or <filename)
@@ -119,6 +121,8 @@ impl FromStr for FormPart {
             // Read file content
             data = std::fs::read(file_path)
                 .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", file_path, e))?;
+
+            file_type = Some(guess_content_type(file_path));
 
             // Extract filename from path
             filename = std::path::Path::new(file_path)
@@ -133,23 +137,32 @@ impl FromStr for FormPart {
                 .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", file_path, e))?;
 
             // Do not set filename for '<' format (curl behavior)
+            file_type = Some(guess_content_type(file_path));
         } else {
             // Regular form field with string value
             data = value_part.as_bytes().to_vec();
         }
 
         // Parse additional options (filename, type, etc.)
+        let mut after_type = false;
         for part in parts.iter().skip(1) {
             if let Some((key, value)) = part.split_once('=') {
                 match key.trim() {
                     "filename" => {
                         filename = Some(value.trim().to_string());
+                        after_type = false;
                     }
                     "type" => {
                         content_type = Some(value.trim().to_string());
+                        after_type = true;
                     }
                     _ => {
-                        // Ignore unknown options for compatibility
+                        // As in curl, a parameter following `type=` belongs to the type
+                        // (e.g. `charset`). Other unknown options are ignored.
+                        if let Some(content_type) = content_type.as_mut().filter(|_| after_type) {
+                            content_type.push(';');
+                            content_type.push_str(part);
+                        }
                     }
                 }
             }
@@ -158,9 +171,28 @@ impl FromStr for FormPart {
         Ok(FormPart {
             name,
             filename,
-            content_type,
+            content_type: content_type.or_else(|| file_type.map(str::to_string)),
             data,
         })
+    }
+}
+
+/// Same extension table and fallback as curl
+fn guess_content_type(path: &str) -> &'static str {
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("gif") => "image/gif",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("txt") => "text/plain",
+        Some("htm" | "html") => "text/html",
+        Some("pdf") => "application/pdf",
+        Some("xml") => "application/xml",
+        _ => "application/octet-stream",
     }
 }
 
@@ -225,7 +257,7 @@ mod tests {
         assert_eq!(part.name, "upload");
         assert_eq!(part.data, b"test file content");
         assert_eq!(part.filename, Some("test_form_upload.txt".to_string()));
-        assert_eq!(part.content_type, None);
+        assert_eq!(part.content_type, Some("text/plain".to_string()));
 
         // Clean up
         std::fs::remove_file(&test_file).ok();
@@ -244,10 +276,48 @@ mod tests {
         assert_eq!(part.name, "upload");
         assert_eq!(part.data, b"test file content without filename");
         assert_eq!(part.filename, None); // No filename set for '<' format
-        assert_eq!(part.content_type, None);
+        assert_eq!(part.content_type, Some("text/plain".to_string()));
 
         // Clean up
         std::fs::remove_file(&test_file).ok();
+    }
+
+    #[test]
+    fn test_file_parts_get_content_type_like_curl() {
+        let temp_dir = std::env::temp_dir();
+        for (file_name, expected) in [
+            ("oha_form_type.PNG", "image/png"),
+            ("oha_form_type.bin", "application/octet-stream"),
+        ] {
+            let test_file = temp_dir.join(file_name);
+            std::fs::write(&test_file, b"x").unwrap();
+
+            for prefix in ['@', '<'] {
+                let part: FormPart = format!("upload={prefix}{}", test_file.display())
+                    .parse()
+                    .unwrap();
+                assert_eq!(part.content_type.as_deref(), Some(expected));
+            }
+
+            let part: FormPart = format!("upload=@{};type=text/x", test_file.display())
+                .parse()
+                .unwrap();
+            assert_eq!(part.content_type.as_deref(), Some("text/x"));
+
+            std::fs::remove_file(&test_file).ok();
+        }
+    }
+
+    #[test]
+    fn test_parse_type_with_parameters() {
+        let part: FormPart = "data=content;type=text/plain;charset=utf-8;filename=a.txt"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            part.content_type.as_deref(),
+            Some("text/plain;charset=utf-8")
+        );
+        assert_eq!(part.filename.as_deref(), Some("a.txt"));
     }
 
     #[test]

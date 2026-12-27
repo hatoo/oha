@@ -1,5 +1,7 @@
 # Unreleased
 
+- Send a `Content-Type` for `-F` file parts and keep `type=` parameters, as curl does
+
 # 1.17.0 (2026-11-14)
 
 - Add first byte stats to text output #906
