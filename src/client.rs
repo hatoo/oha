@@ -764,6 +764,7 @@ impl Client {
                     }
 
                     if self.redirect_limit != 0
+                        && parts.status.is_redirection()
                         && let Some(location) = parts.headers.get("Location")
                     {
                         let (send_request_redirect, new_status, len) = self
@@ -1033,7 +1034,9 @@ impl Client {
             len_bytes += chunk?.data_ref().map(|d| d.len()).unwrap_or_default();
         }
 
-        if let Some(location) = parts.headers.get("Location") {
+        if parts.status.is_redirection()
+            && let Some(location) = parts.headers.get("Location")
+        {
             let (send_request_redirect, new_status, len) = Box::pin(self.redirect(
                 Cow::Owned(url),
                 seed,
