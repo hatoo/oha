@@ -467,11 +467,18 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         std::fs::File::open(body_path)?.read_to_end(&mut buf)?;
         (BodyGenerator::Static(buf.into()), None)
     } else if let Some(body_path_lines) = opts.body_path_lines {
+        // Split on bytes: a body line doesn't have to be valid UTF-8
         let lines = BufReader::new(std::fs::File::open(body_path_lines)?)
-            .lines()
-            .map_while(Result::ok)
-            .map(Bytes::from)
-            .collect::<Vec<_>>();
+            .split(b'\n')
+            .map(|line| {
+                line.map(|mut line| {
+                    if line.ends_with(b"\r") {
+                        line.pop();
+                    }
+                    Bytes::from(line)
+                })
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
 
         (BodyGenerator::Random(lines), None)
     } else {
