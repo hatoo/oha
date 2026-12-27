@@ -947,6 +947,14 @@ async fn test_redirect_to_localhost() {
 }
 
 #[tokio::test]
+async fn test_connect_to_ignores_host_case() {
+    assert_eq!(
+        get_host_with_connect_to("Invalid.Example.ORG").await,
+        "invalid.example.org"
+    );
+}
+
+#[tokio::test]
 async fn test_connect_to_randomness() {
     let (count1, count2) = distribution_on_two_matching_connect_to("invalid.example.org").await;
     assert!(count1 + count2 == 100);
