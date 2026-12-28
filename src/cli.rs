@@ -11,14 +11,16 @@ pub fn parse_header(s: &str) -> Result<(HeaderName, HeaderValue), anyhow::Error>
 
 pub fn parse_n_requests(s: &str) -> Result<usize, String> {
     let s = s.trim().to_lowercase();
-    let n = if let Some(num) = s.strip_suffix('k') {
-        num.parse::<f64>()
-            .map(|n| (n * 1000_f64) as usize)
-            .map_err(|e| e.to_string())?
-    } else if let Some(num) = s.strip_suffix('m') {
-        num.parse::<f64>()
-            .map(|n| (n * 1_000_000_f64) as usize)
-            .map_err(|e| e.to_string())?
+    let suffix = s
+        .strip_suffix('k')
+        .map(|num| (num, 1000.0))
+        .or_else(|| s.strip_suffix('m').map(|num| (num, 1_000_000.0)));
+    let n = if let Some((num, multiplier)) = suffix {
+        let scaled = num.parse::<f64>().map_err(|e| e.to_string())? * multiplier;
+        if !scaled.is_finite() || scaled >= 2_f64.powi(usize::BITS as i32) {
+            return Err("request count is out of range".to_string());
+        }
+        scaled as usize
     } else {
         s.parse::<usize>().map_err(|e| e.to_string())?
     };
@@ -110,6 +112,20 @@ pub fn parse_vsock_addr(s: &str) -> Result<tokio_vsock::VsockAddr, String> {
 #[cfg(test)]
 mod tests {
     use super::parse_no_color;
+
+    #[test]
+    fn test_parse_n_requests_suffixes() {
+        for count in ["infk", "1e100m", "NaNk", "0k", "-1m"] {
+            assert!(super::parse_n_requests(count).is_err(), "{count}");
+        }
+        for (count, expected) in [("1.5k", 1500), ("2m", 2_000_000), (" 3K ", 3000)] {
+            assert_eq!(super::parse_n_requests(count).unwrap(), expected);
+        }
+        assert_eq!(
+            super::parse_n_requests(&usize::MAX.to_string()).unwrap(),
+            usize::MAX
+        );
+    }
 
     #[test]
     fn test_parse_no_color() {
