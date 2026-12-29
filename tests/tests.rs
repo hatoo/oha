@@ -1926,3 +1926,15 @@ async fn test_body_path_lines() {
     // test failure rate should be very low
     assert!(counts.iter().all(|&c| c > 0));
 }
+
+#[tokio::test]
+async fn test_body_path_lines_not_utf8() {
+    let mut tmp = tempfile::NamedTempFile::new().unwrap();
+    tmp.write_all(b"caf\xe9\r\n").unwrap();
+
+    let tmp_path = tmp.path().to_str().unwrap();
+
+    let req = get_req("/", ["-Z", tmp_path, "-m", "POST"].as_slice()).await;
+
+    assert_eq!(req.into_body().as_ref(), b"caf\xe9");
+}
