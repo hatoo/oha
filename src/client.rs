@@ -509,7 +509,13 @@ impl Client {
         }
 
         let mut rng = rand::rng();
-        let url = self.request_generator.url_generator.generate(&mut rng)?;
+        let url = match &self.proxy_url {
+            // The proxy resolves the target host. HTTP/3 doesn't use the proxy.
+            Some(proxy_url) if self.request_generator.version != http::Version::HTTP_3 => {
+                Cow::Borrowed(proxy_url)
+            }
+            _ => self.request_generator.url_generator.generate(&mut rng)?,
+        };
         // It automatically caches the result
         self.lookup(&url, &mut rng).await?;
         Ok(())
