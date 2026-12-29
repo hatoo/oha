@@ -135,7 +135,7 @@ impl Client {
         let client_endpoint = self.quic_endpoint(addr.0.is_ipv6())?;
 
         let remote_socket_address = SocketAddr::new(addr.0, addr.1);
-        let server_name = url.host_str().ok_or(ClientError::HostNotFound)?;
+        let server_name = crate::client::tls_server_name(url)?;
         let conn = client_endpoint
             .connect(remote_socket_address, server_name)
             .map_err(Http3Error::from)?

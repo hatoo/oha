@@ -1093,6 +1093,49 @@ async fn test_ipv6() {
     rx.try_recv().unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn test_ipv6_https() {
+    let (tx, rx) = kanal::unbounded();
+
+    let app = Router::new().route(
+        "/",
+        get(|| async move {
+            tx.send(()).unwrap();
+            "Hello World"
+        }),
+    );
+
+    // Workaround for mac & native-tls
+    // https://github.com/sfackler/rust-native-tls/issues/225
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+    let params = rcgen::CertificateParams::new(vec!["::1".to_string()]).unwrap();
+    let cert = params.self_signed(&key_pair).unwrap();
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                key_pair.serialize_der(),
+            )),
+        )
+        .unwrap();
+    let config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(config));
+
+    let listener = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(
+        axum_server::from_tcp_rustls(listener, config)
+            .unwrap()
+            .serve(app.into_make_service()),
+    );
+
+    let args = ["-n", "1", "--insecure", &format!("https://[::1]:{port}/")];
+    run(args).await;
+
+    rx.try_recv().unwrap().unwrap();
+}
+
 #[apply(test_all_http_versions)]
 #[tokio::test]
 async fn test_latency_correction(http_version_param: &str) {

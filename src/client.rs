@@ -42,6 +42,16 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
+/// Server name for the TLS handshake. `Url::host_str` keeps the brackets around
+/// an IPv6 address, which TLS libraries don't accept.
+pub(crate) fn tls_server_name(url: &Url) -> Result<&str, ClientError> {
+    let host = url.host_str().ok_or(ClientError::HostNotFound)?;
+    Ok(host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host))
+}
+
 /// A redirect may reuse the current connection only if both the scheme and the
 /// authority are unchanged (e.g. `http://B` -> `https://B` needs a new connection).
 fn can_reuse_connection(from: &Url, to: &Url) -> bool {
@@ -626,9 +636,7 @@ impl Client {
         let connector = self
             .native_tls_connectors
             .connector(http_version >= http::Version::HTTP_2);
-        let stream = connector
-            .connect(url.host_str().ok_or(ClientError::HostNotFound)?, stream)
-            .await?;
+        let stream = connector.connect(tls_server_name(url)?, stream).await?;
 
         Ok(stream)
     }
@@ -645,9 +653,7 @@ impl Client {
     {
         let connector =
             tokio_rustls::TlsConnector::from(self.rustls_configs.config(http_version).clone());
-        let domain = rustls_pki_types::ServerName::try_from(
-            url.host_str().ok_or(ClientError::HostNotFound)?,
-        )?;
+        let domain = rustls_pki_types::ServerName::try_from(tls_server_name(url)?)?;
         let stream = connector.connect(domain.to_owned(), stream).await?;
 
         Ok(Box::new(stream))
