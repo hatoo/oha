@@ -1,6 +1,6 @@
 # Unreleased
 
-- Send a `Content-Type` for `-F` file parts and keep `type=` parameters, as curl does
+- Send a `Content-Type` for `-F` file parts, keep `type=` parameters and read quoted `filename=`, as curl does
 
 # 1.17.0 (2026-11-14)
 
