@@ -1907,6 +1907,27 @@ async fn test_urls_from_file_empty() {
 }
 
 #[tokio::test]
+async fn test_urls_from_file_invalid_utf8() {
+    let mut tmp = tempfile::NamedTempFile::new().unwrap();
+    tmp.write_all(b"http://a/\n\xff\nhttp://b/\n").unwrap();
+
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args([
+            OsStr::new("--no-tui"),
+            OsStr::new("--urls-from-file"),
+            tmp.path().as_os_str(),
+            OsStr::new("--dump-urls"),
+            OsStr::new("2"),
+        ])
+        .output()
+        .await
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+}
+
+#[tokio::test]
 async fn test_body_path_lines() {
     let body = "0\n1\n2";
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
