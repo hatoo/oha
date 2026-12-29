@@ -508,6 +508,31 @@ async fn test_setting_custom_header(http_version_param: &str) {
     assert_eq!(req.headers().get("foo").unwrap().to_str().unwrap(), "bar");
 }
 
+#[apply(test_all_http_versions)]
+#[tokio::test]
+async fn test_repeating_custom_header(http_version_param: &str) {
+    let req = get_req(
+        "/",
+        &[
+            "--http-version",
+            http_version_param,
+            "-H",
+            "foo: bar",
+            "-H",
+            "foo: baz",
+            "-H",
+            "accept: text/html",
+            "-H",
+            "accept: text/plain",
+        ],
+    )
+    .await;
+    let values = |name| req.headers().get_all(name).iter().collect::<Vec<_>>();
+    assert_eq!(values("foo"), ["bar", "baz"]);
+    // The default value is still replaced
+    assert_eq!(values("accept"), ["text/html", "text/plain"]);
+}
+
 #[tokio::test]
 #[apply(test_all_http_versions)]
 async fn test_setting_accept_header(http_version_param: &str) {

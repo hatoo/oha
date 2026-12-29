@@ -97,9 +97,7 @@ impl RequestGenerator {
         }
 
         if let Some(proxy) = &self.http_proxy {
-            for (key, value) in proxy.headers.iter() {
-                headers.insert(key, value.clone());
-            }
+            headers.extend(proxy.headers.clone());
         }
 
         if self.version < Version::HTTP_2 {
@@ -190,6 +188,91 @@ mod tests {
         };
         let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
         assert_eq!(req.uri(), "http://example.com:8080/path?q=1");
+    }
+
+    #[test]
+    fn http_proxy_keeps_repeated_headers() {
+        let header = |name, value| (name, http::HeaderValue::from_static(value));
+        let generator = RequestGenerator {
+            url_generator: url_generator::UrlGenerator::new_static(
+                Url::parse("http://example.com/").unwrap(),
+            ),
+            https: false,
+            http_proxy: Some(Proxy {
+                headers: HeaderMap::from_iter([
+                    header(http::header::VIA, "proxy1"),
+                    header(http::header::VIA, "proxy2"),
+                ]),
+                version: Version::HTTP_11,
+            }),
+            method: Method::GET,
+            version: Version::HTTP_11,
+            headers: HeaderMap::from_iter([
+                header(http::header::VIA, "request"),
+                header(http::header::ACCEPT, "*/*"),
+            ]),
+            body_generator: BodyGenerator::Static(Bytes::new()),
+            aws_config: None,
+        };
+        let (_, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+        let values = |name| req.headers().get_all(name).iter().collect::<Vec<_>>();
+        assert_eq!(values(http::header::VIA), ["proxy1", "proxy2"]);
+        assert_eq!(values(http::header::ACCEPT), ["*/*"]);
+    }
+
+    #[test]
+    fn aws_sigv4_keeps_repeated_headers() {
+        let foo = http::HeaderName::from_static("foo");
+        let header =
+            |name: &http::HeaderName, value| (name.clone(), http::HeaderValue::from_static(value));
+        let generator = RequestGenerator {
+            url_generator: url_generator::UrlGenerator::new_static(
+                Url::parse("http://localhost:9000/bucket").unwrap(),
+            ),
+            https: false,
+            http_proxy: None,
+            method: Method::GET,
+            version: Version::HTTP_11,
+            headers: HeaderMap::from_iter([
+                header(&foo, "b"),
+                header(&foo, "a"),
+                header(&http::header::ACCEPT, "text/html"),
+                header(&http::header::ACCEPT, "text/plain"),
+            ]),
+            body_generator: BodyGenerator::Static(Bytes::new()),
+            aws_config: Some(
+                AwsSignatureConfig::new("key", "secret", "aws:amz:us-east-1:s3", None).unwrap(),
+            ),
+        };
+        let (url, req) = generator.generate(&mut StdRng::seed_from_u64(0)).unwrap();
+        let values = |name| req.headers().get_all(name).iter().collect::<Vec<_>>();
+        assert_eq!(values(&foo), ["b", "a"]);
+        assert_eq!(values(&http::header::ACCEPT), ["text/html", "text/plain"]);
+
+        // SigV4 signs a repeated header as one comma-separated value and Accept is not signed
+        let mut signed_headers = req.headers().clone();
+        let authorization = signed_headers.remove(http::header::AUTHORIZATION).unwrap();
+        signed_headers.remove(http::header::ACCEPT);
+        signed_headers.insert(foo, http::HeaderValue::from_static("b,a"));
+        let datetime = chrono::NaiveDateTime::parse_from_str(
+            signed_headers["x-amz-date"].to_str().unwrap(),
+            "%Y%m%dT%H%M%SZ",
+        )
+        .unwrap()
+        .and_utc();
+        let expected = aws_sign_v4::AwsSign::new(
+            "GET",
+            url.as_str(),
+            &datetime,
+            &signed_headers,
+            "us-east-1",
+            "key",
+            "secret",
+            "s3",
+            b"",
+        )
+        .sign();
+        assert_eq!(authorization.to_str().unwrap(), expected);
     }
 
     #[test]
