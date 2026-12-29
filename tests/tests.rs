@@ -1680,6 +1680,38 @@ async fn test_proxy() {
 }
 
 #[tokio::test]
+async fn test_proxy_resolves_target_host() {
+    for scheme in ["http", "https"] {
+        let (tx, rx) = kanal::unbounded();
+        let service = service_fn(move |req: Request<Incoming>| {
+            let tx = tx.clone();
+            async move {
+                tx.send(req.headers()["host"].to_str().unwrap().to_string())
+                    .unwrap();
+                Ok::<_, Infallible>(Response::new("Hello World".to_string()))
+            }
+        });
+        let (proxy_port, proxy_serve) = bind_proxy(service, false, None).await;
+        tokio::spawn(proxy_serve);
+
+        // .test never resolves in DNS (RFC 6761), so only the proxy can know this host
+        run([
+            "-n",
+            "1",
+            "--insecure",
+            "-x",
+            &format!("http://127.0.0.1:{proxy_port}"),
+            "--proxy-header",
+            "proxy-authorization: test",
+            &format!("{scheme}://example.test/"),
+        ])
+        .await;
+
+        assert_eq!(rx.try_recv().unwrap().unwrap(), "example.test");
+    }
+}
+
+#[tokio::test]
 async fn test_google() {
     let temp_path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
     run_command([
