@@ -369,7 +369,9 @@ fn print_json<W: Write>(
             r += 1;
         }
 
-        while r + 1 < ends.len() && ends[prev_r] + INTERVAL > ends[r + 1] {
+        while r + 1 < ends.len()
+            && (ends[prev_r] + INTERVAL > ends[r + 1] || ends[r + 1] == ends[r])
+        {
             r += 1;
         }
 
@@ -379,7 +381,20 @@ fn print_json<W: Write>(
 
         let n = r - prev_r;
         let t = ends[r] - ends[prev_r];
-        rps.push(n as f64 / t);
+        if t > 0.0 {
+            rps.push(n as f64 / t);
+        }
+    }
+
+    if rps.is_empty() {
+        let total_secs = total_duration.as_secs_f64();
+        let success_count = ends.len() - 1;
+        let fallback = if total_secs > 0.0 {
+            success_count as f64 / total_secs
+        } else {
+            0.0
+        };
+        rps.push(fallback);
     }
 
     let rps_percentiles = percentiles(&mut rps);
@@ -889,5 +904,82 @@ mod tests {
         let output = String::from_utf8(buf).unwrap();
 
         assert!(output.contains("  Total:\t2.5000 sec\n"), "{output}");
+    }
+
+    #[test]
+    fn json_rps_handles_identical_end_timestamps_without_nulls() {
+        let start = Instant::now();
+        let end = start + Duration::from_millis(20);
+        let mut res = ResultData::default();
+        for i in 0..2 {
+            res.push(Ok(RequestResult {
+                rng: Pcg64Si::seed_from_u64(i),
+                start_latency_correction: None,
+                start,
+                connection_time: None,
+                first_byte: Some(end),
+                end,
+                status: StatusCode::OK,
+                len_bytes: 0,
+            }));
+        }
+
+        let mut buf = Vec::new();
+        print_json(&mut buf, start, &res, Duration::from_millis(20), false).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        let rps = &report["rps"];
+
+        assert_approx_eq!(f64, rps["mean"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["min"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["max"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["percentiles"]["p50"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["percentiles"]["p99"].as_f64().unwrap(), 100.0);
+    }
+
+    #[test]
+    fn json_rps_handles_zero_end_timestamps_without_nulls() {
+        let start = Instant::now();
+        let mut res = ResultData::default();
+        for i in 0..2 {
+            res.push(Ok(RequestResult {
+                rng: Pcg64Si::seed_from_u64(i),
+                start_latency_correction: None,
+                start,
+                connection_time: None,
+                first_byte: Some(start),
+                end: start,
+                status: StatusCode::OK,
+                len_bytes: 0,
+            }));
+        }
+
+        let mut buf = Vec::new();
+        print_json(&mut buf, start, &res, Duration::from_millis(20), false).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        let rps = &report["rps"];
+
+        assert_approx_eq!(f64, rps["mean"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["min"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["max"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["percentiles"]["p50"].as_f64().unwrap(), 100.0);
+        assert_approx_eq!(f64, rps["percentiles"]["p99"].as_f64().unwrap(), 100.0);
+    }
+
+    #[test]
+    fn json_rps_handles_empty_success_without_nulls() {
+        let start = Instant::now();
+        let mut res = ResultData::default();
+        res.push(Err(ClientError::Timeout));
+
+        let mut buf = Vec::new();
+        print_json(&mut buf, start, &res, Duration::from_secs(1), false).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        let rps = &report["rps"];
+
+        assert_approx_eq!(f64, rps["mean"].as_f64().unwrap(), 0.0);
+        assert_approx_eq!(f64, rps["min"].as_f64().unwrap(), 0.0);
+        assert_approx_eq!(f64, rps["max"].as_f64().unwrap(), 0.0);
+        assert_approx_eq!(f64, rps["percentiles"]["p10"].as_f64().unwrap(), 0.0);
+        assert_approx_eq!(f64, rps["percentiles"]["p99.99"].as_f64().unwrap(), 0.0);
     }
 }
