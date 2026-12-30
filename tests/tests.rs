@@ -1729,10 +1729,11 @@ async fn test_google() {
 }
 
 #[rstest]
-#[case::plain(false)]
-#[case::success_breakdown(true)]
+#[case::plain(false, "GET")]
+#[case::success_breakdown(true, "GET")]
+#[case::head(false, "HEAD")]
 #[tokio::test]
-async fn test_json_schema(#[case] success_breakdown: bool) {
+async fn test_json_schema(#[case] success_breakdown: bool, #[case] method: &str) {
     let app = Router::new().route("/", get(|| async move { "Hello World" }));
 
     let (listener, port) = bind_port().await;
@@ -1748,6 +1749,8 @@ async fn test_json_schema(#[case] success_breakdown: bool) {
         OsStr::new("--no-tui"),
         OsStr::new("-n"),
         OsStr::new("10"),
+        OsStr::new("-m"),
+        OsStr::new(method),
         OsStr::new("--output-format"),
         OsStr::new("json"),
         OsStr::new(&url),
@@ -1761,6 +1764,10 @@ async fn test_json_schema(#[case] success_breakdown: bool) {
 
     let output_json = std::fs::read_to_string(&temp_path).unwrap();
     let value: serde_json::Value = serde_json::from_str(&output_json).unwrap();
+    assert_eq!(value["statusCodeDistribution"]["200"], 10);
+    let no_body = method == "HEAD";
+    assert_eq!(value["firstBytePercentiles"]["p50"].is_null(), no_body);
+    assert_eq!(value["details"]["firstByte"]["average"].is_null(), no_body);
     if let Some(props) = schema_value.get("properties").and_then(|p| p.as_object()) {
         for key in value.as_object().unwrap().keys() {
             assert!(

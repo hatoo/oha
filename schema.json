@@ -163,35 +163,35 @@
       }
     },
     "firstBytePercentiles": {
-      "description": "The first byte percentiles in seconds",
+      "description": "The first byte percentiles in seconds, or null when no response body frames were observed",
       "type": "object",
       "properties": {
         "p10": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p25": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p50": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p75": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p90": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p95": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.9": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.99": {
-          "type": "number"
+          "type": ["number", "null"]
         }
       },
       "required": [
@@ -424,17 +424,17 @@
           ]
         },
         "firstByte": {
-          "description": "The time to first byte in seconds",
+          "description": "The time to first byte in seconds, or null when no response body frames were observed",
           "type": "object",
           "properties": {
             "average": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "fastest": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "slowest": {
-              "type": "number"
+              "type": ["number", "null"]
             }
           },
           "required": [
