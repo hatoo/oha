@@ -1153,30 +1153,42 @@ pub async fn work_debug<W: Write>(w: &mut W, client: Arc<Client>) -> Result<(), 
 
     writeln!(w, "{request:#?}")?;
 
-    let response = match client.work_type() {
-        #[cfg(feature = "http3")]
-        HttpWorkType::H3 => {
-            let (_, (h3_connection, client_state)) = client.connect_http3(&url, &mut rng).await?;
+    let response = async {
+        let response = match client.work_type() {
+            #[cfg(feature = "http3")]
+            HttpWorkType::H3 => {
+                let (_, (h3_connection, client_state)) =
+                    client.connect_http3(&url, &mut rng).await?;
 
-            send_debug_request_http3(h3_connection, client_state, request).await?
-        }
-        HttpWorkType::H2 => {
-            let (_, mut client_state) = client.connect_http2(&url, &mut rng).await?;
-            let response = client_state.send_request(request).await?;
-            let (parts, body) = response.into_parts();
-            let body = body.collect().await.unwrap().to_bytes();
+                send_debug_request_http3(h3_connection, client_state, request).await?
+            }
+            HttpWorkType::H2 => {
+                let (_, mut client_state) = client.connect_http2(&url, &mut rng).await?;
+                let response = client_state.send_request(request).await?;
+                let (parts, body) = response.into_parts();
+                let body = body.collect().await.unwrap().to_bytes();
 
-            http::Response::from_parts(parts, body)
-        }
-        HttpWorkType::H1 => {
-            let (_dns_lookup, mut send_request) = client.client_http1(&url, &mut rng).await?;
+                http::Response::from_parts(parts, body)
+            }
+            HttpWorkType::H1 => {
+                let (_dns_lookup, mut send_request) = client.client_http1(&url, &mut rng).await?;
 
-            let response = send_request.send_request(request).await?;
-            let (parts, body) = response.into_parts();
-            let body = body.collect().await.unwrap().to_bytes();
+                let response = send_request.send_request(request).await?;
+                let (parts, body) = response.into_parts();
+                let body = body.collect().await.unwrap().to_bytes();
 
-            http::Response::from_parts(parts, body)
-        }
+                http::Response::from_parts(parts, body)
+            }
+        };
+
+        Ok::<_, ClientError>(response)
+    };
+    let response = if let Some(timeout) = client.timeout {
+        tokio::time::timeout(timeout, response)
+            .await
+            .map_err(|_| ClientError::Timeout)??
+    } else {
+        response.await?
     };
 
     writeln!(w, "{response:#?}")?;
