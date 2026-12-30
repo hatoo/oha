@@ -7,6 +7,15 @@ on:
 name: CI
 
 jobs:
+  unicode:
+    name: Check for invisible Unicode
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - run: node .github/scripts/check-unicode.mjs
+
   test:
     name: Test Suite
     runs-on: ${{ matrix.os }}
