@@ -43,6 +43,7 @@ mod result_data;
 mod timescale;
 mod tls_config;
 mod url_generator;
+mod window;
 
 #[cfg(not(target_env = "msvc"))]
 use tikv_jemallocator::Jemalloc;

@@ -1,23 +1,66 @@
+pub struct Histogram {
+    min: f64,
+    max: f64,
+    bucket: Vec<usize>,
+}
+
+impl Histogram {
+    pub fn new(min: f64, max: f64, bins: usize) -> Self {
+        assert!(bins >= 2);
+        Self {
+            min,
+            max,
+            bucket: vec![0; bins],
+        }
+    }
+
+    fn step(&self) -> f64 {
+        (self.max - self.min) / (self.bucket.len() - 1) as f64
+    }
+
+    fn index(&self, v: f64) -> usize {
+        std::cmp::min(
+            ((v - self.min) / self.step()).ceil() as usize,
+            self.bucket.len() - 1,
+        )
+    }
+
+    pub fn add(&mut self, v: f64) {
+        let i = self.index(v);
+        self.bucket[i] += 1;
+    }
+
+    /// Remove a value that was added before
+    pub fn remove(&mut self, v: f64) {
+        let i = self.index(v);
+        self.bucket[i] -= 1;
+    }
+
+    pub fn has_bins(&self, min: f64, max: f64, bins: usize) -> bool {
+        self.min == min && self.max == max && self.bucket.len() == bins
+    }
+
+    pub fn to_vec(&self) -> Vec<(f64, usize)> {
+        if self.min == self.max {
+            return vec![(self.min, self.bucket.iter().sum())];
+        }
+        let step = self.step();
+        self.bucket
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (self.min + step * i as f64, *v))
+            .collect()
+    }
+}
+
 pub fn histogram(values: &[f64], bins: usize) -> Vec<(f64, usize)> {
-    assert!(bins >= 2);
     let min = values.iter().collect::<average::Min>().min();
     let max = values.iter().collect::<average::Max>().max();
-    if min == max {
-        return vec![(min, values.len())];
-    }
-    let mut bucket: Vec<usize> = vec![0; bins];
-    let step = (max - min) / (bins - 1) as f64;
-
+    let mut histogram = Histogram::new(min, max, bins);
     for &v in values {
-        let i = std::cmp::min(((v - min) / step).ceil() as usize, bins - 1);
-        bucket[i] += 1;
+        histogram.add(v);
     }
-
-    bucket
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| (min + step * i as f64, v))
-        .collect()
+    histogram.to_vec()
 }
 
 #[cfg(test)]
