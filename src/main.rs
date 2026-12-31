@@ -350,6 +350,27 @@ Note: if used several times for the same host:port:target_host:target_port, a ra
     worker_threads: std::num::NonZeroUsize,
 }
 
+fn parse_http_version(is_http2: bool, version: Option<&str>) -> anyhow::Result<http::Version> {
+    match (is_http2, version) {
+        (true, Some(_)) => anyhow::bail!("--http2 and --http-version are exclusive"),
+        (true, None) => Ok(http::Version::HTTP_2),
+        (false, Some(http_version)) => match http_version.trim() {
+            "0.9" => Ok(http::Version::HTTP_09),
+            "1.0" => Ok(http::Version::HTTP_10),
+            "1.1" => Ok(http::Version::HTTP_11),
+            "2.0" | "2" => Ok(http::Version::HTTP_2),
+            #[cfg(feature = "http3")]
+            "3.0" | "3" => Ok(http::Version::HTTP_3),
+            #[cfg(not(feature = "http3"))]
+            "3.0" | "3" => anyhow::bail!(
+                "Your Oha instance has not been built with HTTP/3 support. Try recompiling with the feature enabled."
+            ),
+            _ => anyhow::bail!("Unknown HTTP version. Valid versions are 0.9, 1.0, 1.1, 2, 3"),
+        },
+        (false, None) => Ok(http::Version::HTTP_11),
+    }
+}
+
 async fn run(mut opts: Opts) -> anyhow::Result<()> {
     let work_mode = opts.work_mode();
     let url = opts.url.expect("URL is required");
@@ -375,25 +396,6 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         }
     } else {
         None
-    };
-
-    let parse_http_version = |is_http2: bool, version: Option<&str>| match (is_http2, version) {
-        (true, Some(_)) => anyhow::bail!("--http2 and --http-version are exclusive"),
-        (true, None) => Ok(http::Version::HTTP_2),
-        (false, Some(http_version)) => match http_version.trim() {
-            "0.9" => Ok(http::Version::HTTP_09),
-            "1.0" => Ok(http::Version::HTTP_10),
-            "1.1" => Ok(http::Version::HTTP_11),
-            "2.0" | "2" => Ok(http::Version::HTTP_2),
-            #[cfg(feature = "http3")]
-            "3.0" | "3" => Ok(http::Version::HTTP_3),
-            #[cfg(not(feature = "http3"))]
-            "3.0" | "3" => anyhow::bail!(
-                "Your Oha instance has not been built with HTTP/3 support. Try recompiling with the feature enabled."
-            ),
-            _ => anyhow::bail!("Unknown HTTP version. Valid versions are 0.9, 1.0, 1.1, 2, 3"),
-        },
-        (false, None) => Ok(http::Version::HTTP_11),
     };
 
     let http_version: http::Version = parse_http_version(opts.http2, opts.http_version.as_deref())?;
@@ -986,6 +988,37 @@ enum WorkMode {
 }
 
 impl Opts {
+    /// Whether `-p`/`--http2-parallel` multiplies the concurrency, i.e. the
+    /// run uses HTTP/2 or HTTP/3 workers. Mirrors `client::Client::work_type`.
+    fn uses_http2_parallel(&self) -> bool {
+        let http_version = parse_http_version(self.http2, self.http_version.as_deref())
+            .unwrap_or(http::Version::HTTP_11);
+        let proxy_http_version =
+            parse_http_version(self.proxy_http2, self.proxy_http_version.as_deref())
+                .unwrap_or(http::Version::HTTP_11);
+
+        // HTTP/3 uses its own worker path regardless of a proxy.
+        if http_version == http::Version::HTTP_3 {
+            return true;
+        }
+
+        match &self.proxy {
+            Some(_) => {
+                let https = self
+                    .url
+                    .as_deref()
+                    .and_then(|url| Url::parse(url).ok())
+                    .is_some_and(|url| url.scheme() == "https");
+                if https {
+                    http_version == http::Version::HTTP_2
+                } else {
+                    proxy_http_version == http::Version::HTTP_2
+                }
+            }
+            None => http_version == http::Version::HTTP_2,
+        }
+    }
+
     fn work_mode(&self) -> WorkMode {
         if self.debug {
             WorkMode::Debug
@@ -1008,7 +1041,14 @@ impl Opts {
             }
         } else {
             let mut n_connections = self.n_connections.get();
-            let max_useful = self.n_requests.div_ceil(self.n_http2_parallel.get());
+            // `-p` only multiplies the workers on HTTP/2 and HTTP/3 runs; on
+            // HTTP/1 each connection is a single worker.
+            let parallel = if self.uses_http2_parallel() {
+                self.n_http2_parallel.get()
+            } else {
+                1
+            };
+            let max_useful = self.n_requests.div_ceil(parallel);
             if n_connections > max_useful {
                 n_connections = max_useful;
             }
@@ -1125,5 +1165,58 @@ mod tests {
         }
 
         assert!(Opts::try_parse_from(["oha", "-q", "0", "http://example.com"]).is_ok());
+    }
+
+    #[test]
+    fn test_h1_connections_not_capped_by_http2_parallel() {
+        let opts = Opts::try_parse_from([
+            "oha",
+            "-n",
+            "200",
+            "-c",
+            "50",
+            "-p",
+            "10",
+            "http://example.com",
+        ])
+        .unwrap();
+        match opts.work_mode() {
+            WorkMode::FixedNumber { n_connections, .. } => assert_eq!(n_connections, 50),
+            _ => panic!("expected FixedNumber work mode"),
+        }
+
+        let opts = Opts::try_parse_from([
+            "oha",
+            "-n",
+            "10",
+            "-c",
+            "10",
+            "-p",
+            "10",
+            "http://example.com",
+        ])
+        .unwrap();
+        match opts.work_mode() {
+            WorkMode::FixedNumber { n_connections, .. } => assert_eq!(n_connections, 10),
+            _ => panic!("expected FixedNumber work mode"),
+        }
+
+        // On HTTP/2 each connection has `-p` workers, so the cap still applies.
+        let opts = Opts::try_parse_from([
+            "oha",
+            "-n",
+            "200",
+            "-c",
+            "50",
+            "-p",
+            "10",
+            "--http2",
+            "http://example.com",
+        ])
+        .unwrap();
+        match opts.work_mode() {
+            WorkMode::FixedNumber { n_connections, .. } => assert_eq!(n_connections, 20),
+            _ => panic!("expected FixedNumber work mode"),
+        }
     }
 }
