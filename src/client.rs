@@ -1166,7 +1166,7 @@ pub async fn work_debug<W: Write>(w: &mut W, client: Arc<Client>) -> Result<(), 
                 let (_, mut client_state) = client.connect_http2(&url, &mut rng).await?;
                 let response = client_state.send_request(request).await?;
                 let (parts, body) = response.into_parts();
-                let body = body.collect().await.unwrap().to_bytes();
+                let body = body.collect().await?.to_bytes();
 
                 http::Response::from_parts(parts, body)
             }
@@ -1175,7 +1175,7 @@ pub async fn work_debug<W: Write>(w: &mut W, client: Arc<Client>) -> Result<(), 
 
                 let response = send_request.send_request(request).await?;
                 let (parts, body) = response.into_parts();
-                let body = body.collect().await.unwrap().to_bytes();
+                let body = body.collect().await?.to_bytes();
 
                 http::Response::from_parts(parts, body)
             }
