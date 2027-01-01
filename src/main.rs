@@ -652,7 +652,7 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
             client_auth
                 .as_ref()
                 .map(|(cert, key)| (cert.as_slice(), key.as_slice())),
-        ),
+        )?,
         #[cfg(all(feature = "native-tls", not(feature = "rustls")))]
         native_tls_connectors: tls_config::NativeTlsConnectors::new(
             opts.insecure,
@@ -660,7 +660,7 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
             client_auth
                 .as_ref()
                 .map(|(cert, key)| (cert.as_slice(), key.as_slice())),
-        ),
+        )?,
     });
 
     if !opts.no_pre_lookup {

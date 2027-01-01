@@ -11,19 +11,21 @@ impl RuslsConfigs {
         insecure: bool,
         cacert_pem: Option<&[u8]>,
         client_auth: Option<(&[u8], &[u8])>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        use anyhow::Context;
         use rustls_pki_types::pem::PemObject;
         use std::sync::Arc;
 
         let mut root_cert_store = rustls::RootCertStore::empty();
-        for cert in rustls_native_certs::load_native_certs().expect("could not load platform certs")
-        {
-            root_cert_store.add(cert).unwrap();
-        }
+        // Use the platform certificates that could be loaded, as reqwest does: a broken
+        // SSL_CERT_FILE or system certificate must not stop a run, least of all over http://.
+        root_cert_store.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
 
         if let Some(cacert_pem) = cacert_pem {
             for der in rustls_pki_types::CertificateDer::pem_slice_iter(cacert_pem) {
-                root_cert_store.add(der.unwrap()).unwrap();
+                root_cert_store
+                    .add(der.context("Failed to parse --cacert")?)
+                    .context("Invalid certificate in --cacert")?;
             }
         }
 
@@ -35,10 +37,13 @@ impl RuslsConfigs {
         let mut config = if let Some((cert, key)) = client_auth {
             let certs = rustls_pki_types::CertificateDer::pem_slice_iter(cert)
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            let key = rustls_pki_types::PrivateKeyDer::from_pem_slice(key).unwrap();
+                .context("Failed to parse --cert")?;
+            let key = rustls_pki_types::PrivateKeyDer::from_pem_slice(key)
+                .context("Failed to parse --key")?;
 
-            builder.with_client_auth_cert(certs, key).unwrap()
+            builder
+                .with_client_auth_cert(certs, key)
+                .context("Invalid --cert or --key")?
         } else {
             builder.with_no_client_auth()
         };
@@ -55,11 +60,11 @@ impl RuslsConfigs {
         let mut alpn_h3 = config;
         alpn_h3.alpn_protocols = vec![b"h3".to_vec()];
         alpn_h3.enable_early_data = true;
-        Self {
+        Ok(Self {
             no_alpn: Arc::new(no_alpn),
             alpn_h2: Arc::new(alpn_h2),
             alpn_h3: Arc::new(alpn_h3),
-        }
+        })
     }
 
     pub fn config(&self, http: hyper::http::Version) -> &std::sync::Arc<rustls::ClientConfig> {
@@ -87,13 +92,15 @@ impl NativeTlsConnectors {
         insecure: bool,
         cacert_pem: Option<&[u8]>,
         client_auth: Option<(&[u8], &[u8])>,
-    ) -> Self {
-        let new = |is_http2: bool| {
+    ) -> anyhow::Result<Self> {
+        use anyhow::Context;
+
+        let new = |is_http2: bool| -> anyhow::Result<tokio_native_tls::TlsConnector> {
             let mut connector_builder = native_tls::TlsConnector::builder();
 
             if let Some(cacert_pem) = cacert_pem {
                 let cert = native_tls::Certificate::from_pem(cacert_pem)
-                    .expect("Failed to parse cacert_pem");
+                    .context("Failed to parse --cacert")?;
                 connector_builder.add_root_certificate(cert);
             }
 
@@ -105,7 +112,7 @@ impl NativeTlsConnectors {
 
             if let Some((cert, key)) = client_auth {
                 let cert = native_tls::Identity::from_pkcs8(cert, key)
-                    .expect("Failed to parse client_auth cert/key");
+                    .context("Failed to parse --cert or --key")?;
                 connector_builder.identity(cert);
             }
 
@@ -113,16 +120,16 @@ impl NativeTlsConnectors {
                 connector_builder.request_alpns(&["h2"]);
             }
 
-            connector_builder
+            Ok(connector_builder
                 .build()
-                .expect("Failed to build native_tls::TlsConnector")
-                .into()
+                .context("Failed to build the TLS connector")?
+                .into())
         };
 
-        Self {
-            no_alpn: new(false),
-            alpn_h2: new(true),
-        }
+        Ok(Self {
+            no_alpn: new(false)?,
+            alpn_h2: new(true)?,
+        })
     }
 
     pub fn connector(&self, is_http2: bool) -> &tokio_native_tls::TlsConnector {
@@ -175,5 +182,25 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
             .unwrap()
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(all(test, feature = "rustls"))]
+mod tests {
+    use super::RuslsConfigs;
+
+    #[test]
+    fn test_invalid_cacert_is_an_error() {
+        let pem = b"-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n";
+        let err = RuslsConfigs::new(false, Some(pem), None).err().unwrap();
+        assert!(err.to_string().contains("--cacert"), "{err}");
+    }
+
+    #[test]
+    fn test_invalid_client_key_is_an_error() {
+        let err = RuslsConfigs::new(false, None, Some((b"", b"not a key")))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("--key"), "{err}");
     }
 }
