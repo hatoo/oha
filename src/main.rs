@@ -15,7 +15,7 @@ use ratatui::crossterm;
 use result_data::ResultData;
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader},
     net::ToSocketAddrs,
     path::{Path, PathBuf},
     pin::Pin,
@@ -349,6 +349,14 @@ Note: if used several times for the same host:port:target_host:target_port, a ra
     worker_threads: std::num::NonZeroUsize,
 }
 
+fn read_error(path: &Path, e: std::io::Error) -> anyhow::Error {
+    anyhow::anyhow!("Failed to read file '{}': {e}", path.display())
+}
+
+fn read_file(path: &Path) -> anyhow::Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| read_error(path, e))
+}
+
 async fn run(mut opts: Opts) -> anyhow::Result<()> {
     let work_mode = opts.work_mode();
     let url = opts.url.expect("URL is required");
@@ -418,12 +426,13 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         UrlGenerator::new_dynamic(Regex::compile(&dot_disabled, opts.max_repeat)?)
     } else if opts.urls_from_file {
         let path = Path::new(url.as_str());
-        let file = File::open(path)?;
+        let file = File::open(path).map_err(|e| read_error(path, e))?;
         let reader = std::io::BufReader::new(file);
 
         let urls: Vec<Url> = reader
             .lines()
-            .collect::<std::io::Result<Vec<_>>>()?
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| read_error(path, e))?
             .into_iter()
             .filter(|line| !line.trim().is_empty())
             .map(|url_str| Url::parse(&url_str))
@@ -464,12 +473,11 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
     } else if let Some(body_string) = opts.body_string {
         (BodyGenerator::Static(body_string.into()), None)
     } else if let Some(body_path) = opts.body_path {
-        let mut buf = Vec::new();
-        std::fs::File::open(body_path)?.read_to_end(&mut buf)?;
-        (BodyGenerator::Static(buf.into()), None)
+        (BodyGenerator::Static(read_file(&body_path)?.into()), None)
     } else if let Some(body_path_lines) = opts.body_path_lines {
+        let file = File::open(&body_path_lines).map_err(|e| read_error(&body_path_lines, e))?;
         // Split on bytes: a body line doesn't have to be valid UTF-8
-        let lines = BufReader::new(std::fs::File::open(body_path_lines)?)
+        let lines = BufReader::new(file)
             .split(b'\n')
             .map(|line| {
                 line.map(|mut line| {
@@ -479,7 +487,8 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
                     Bytes::from(line)
                 })
             })
-            .collect::<std::io::Result<Vec<_>>>()?;
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| read_error(&body_path_lines, e))?;
 
         (BodyGenerator::Random(lines), None)
     } else {
@@ -602,9 +611,9 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
     )
     .with_options(resolver_opts)
     .build()?;
-    let cacert = opts.cacert.as_deref().map(std::fs::read).transpose()?;
+    let cacert = opts.cacert.as_deref().map(read_file).transpose()?;
     let client_auth = match (opts.cert, opts.key) {
-        (Some(cert), Some(key)) => Some((std::fs::read(cert)?, std::fs::read(key)?)),
+        (Some(cert), Some(key)) => Some((read_file(&cert)?, read_file(&key)?)),
         (None, None) => None,
         // Not possible because of clap requires
         _ => anyhow::bail!("Both --cert and --key must be specified"),
@@ -675,7 +684,9 @@ async fn run(mut opts: Opts) -> anyhow::Result<()> {
         let disable_style = opts.no_color || !std::io::stdout().is_tty() || opts.output.is_some();
 
         let output: Box<dyn std::io::Write + Send + 'static> = if let Some(output) = opts.output {
-            Box::new(File::create(output)?)
+            Box::new(File::create(&output).map_err(|e| {
+                anyhow::anyhow!("Failed to create file '{}': {e}", output.display())
+            })?)
         } else {
             Box::new(std::io::stdout())
         };
