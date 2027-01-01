@@ -9,7 +9,7 @@
       "properties": {
         "successRate": {
           "description": "The number of success requests / All requests which isn't includes deadline",
-          "type": "number"
+          "type": ["number", "null"]
         },
         "total": {
           "description": "Total duration in seconds",
@@ -17,15 +17,15 @@
         },
         "slowest": {
           "description": "The slowest request duration in seconds",
-          "type": "number"
+          "type": ["number", "null"]
         },
         "fastest": {
           "description": "The fastest request duration in seconds",
-          "type": "number"
+          "type": ["number", "null"]
         },
         "average": {
           "description": "The average request duration in seconds",
-          "type": "number"
+          "type": ["number", "null"]
         },
         "requestsPerSec": {
           "description": "The number of requests per second",
@@ -37,7 +37,7 @@
         },
         "sizePerRequest": {
           "description": "The average size of HTTP bodies in bytes",
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "sizePerSec": {
           "description": "The average size of HTTP bodies per second in bytes",
@@ -62,7 +62,7 @@
       "properties": {
         "success_rate": {
           "description": "The number of success requests / All requests which isn't includes deadline",
-          "type": "number"
+          "type": ["number", "null"]
         },
         "requests_per_sec": {
           "description": "The number of requests per second",
@@ -73,19 +73,19 @@
           "type": "object",
           "properties": {
             "min": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "mean": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p50": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p95": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p99": {
-              "type": "number"
+              "type": ["number", "null"]
             }
           },
           "required": [
@@ -116,31 +116,31 @@
       "type": "object",
       "properties": {
         "p10": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p25": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p50": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p75": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p90": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p95": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.9": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p99.99": {
-          "type": "number"
+          "type": ["number", "null"]
         }
       },
       "required": [
@@ -313,7 +313,7 @@
       "type": "object",
       "properties": {
         "mean": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "stddev": {
           "type": [
@@ -322,40 +322,40 @@
           ]
         },
         "max": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "min": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "percentiles": {
           "type": "object",
           "properties": {
             "p10": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p25": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p50": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p75": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p90": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p95": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p99": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p99.9": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "p99.99": {
-              "type": "number"
+              "type": ["number", "null"]
             }
           },
           "required": [
@@ -388,13 +388,13 @@
           "type": "object",
           "properties": {
             "average": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "fastest": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "slowest": {
-              "type": "number"
+              "type": ["number", "null"]
             }
           },
           "required": [
@@ -408,13 +408,13 @@
           "type": "object",
           "properties": {
             "average": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "fastest": {
-              "type": "number"
+              "type": ["number", "null"]
             },
             "slowest": {
-              "type": "number"
+              "type": ["number", "null"]
             }
           },
           "required": [
@@ -459,8 +459,7 @@
       },
       "additionalProperties": {
         "type": "integer"
-      },
-      "minProperties": 1
+      }
     },
     "errorDistribution": {
       "description": "The distribution of errors. The key is the error message and the value is the number of errors. Note: the error message is from internal libraries so the detail may change in future.",
