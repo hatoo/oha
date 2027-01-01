@@ -140,7 +140,10 @@ impl Dns {
     ) -> Option<&'a ConnectToEntry> {
         self.connect_to
             .iter()
-            .filter(|entry| entry.requested_port == port && entry.requested_host == host)
+            .filter(|entry| {
+                // Host names are case-insensitive, and `Url` lowercases them
+                entry.requested_port == port && entry.requested_host.eq_ignore_ascii_case(host)
+            })
             .collect::<Vec<_>>()
             .choose(rng)
             .copied()
