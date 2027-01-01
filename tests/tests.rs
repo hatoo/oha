@@ -2027,6 +2027,34 @@ async fn test_urls_from_file_invalid_utf8() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains(tmp.path().to_str().unwrap()), "{stderr}");
+    assert!(stderr.contains("valid UTF-8"), "{stderr}");
+}
+
+#[rstest]
+#[case::body(&["-D"])]
+#[case::body_lines(&["-Z"])]
+#[case::urls(&["--dump-urls", "1", "--urls-from-file"])]
+#[case::cacert(&["--cacert"])]
+#[case::cert(&["--key", "Cargo.toml", "--cert"])]
+#[case::key(&["--cert", "Cargo.toml", "--key"])]
+#[case::output(&["--output"])]
+#[tokio::test]
+async fn test_missing_file_is_named_in_error(#[case] args: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing").join("file");
+
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"));
+    command.args(["--no-tui", "-n", "1"]).args(args).arg(&path);
+    if !args.contains(&"--urls-from-file") {
+        command.arg("http://127.0.0.1/");
+    }
+    let output = command.output().await.unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains(path.to_str().unwrap()), "{stderr}");
+    assert!(stderr.contains("os error"), "{stderr}");
 }
 
 #[tokio::test]
