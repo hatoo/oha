@@ -186,7 +186,9 @@ impl ResultData {
         let mut data = self
             .success
             .iter()
-            .filter(|r| !r.status.is_success())
+            // The breakdown is labelled "4xx + 5xx only"; a 3xx response that
+            // was not followed is neither successful nor an error.
+            .filter(|r| r.status.is_client_error() || r.status.is_server_error())
             .map(|r| r.duration().as_secs_f64())
             .collect::<Vec<_>>();
 
@@ -317,6 +319,31 @@ mod tests {
     fn test_calculate_connection_times_dns_lookup_fastest() {
         let res = build_mock_request_results();
         assert_approx_eq!(f64, res.dns_lookup_stat().min(), 0.2);
+    }
+
+    #[test]
+    fn test_not_successful_statistics_only_include_4xx_and_5xx() {
+        let mut results = ResultData::default();
+        for (status, request_time) in [
+            (StatusCode::OK, 100),
+            (StatusCode::MOVED_PERMANENTLY, 200),
+            (StatusCode::NOT_FOUND, 300),
+            (StatusCode::INTERNAL_SERVER_ERROR, 400),
+        ] {
+            results.push(build_mock_request_result(status, request_time, 0, 0, 0, 0));
+        }
+
+        // The breakdown is labelled "4xx + 5xx only", so a 3xx response that
+        // was not followed must not be counted in it.
+        let statistics = results.duration_not_successful_statistics();
+        let count: usize = statistics.histogram.iter().map(|(_, count)| count).sum();
+        assert_eq!(count, 2);
+        assert!(
+            statistics
+                .percentiles
+                .iter()
+                .all(|(_, value)| *value >= 0.3)
+        );
     }
 
     #[test]
