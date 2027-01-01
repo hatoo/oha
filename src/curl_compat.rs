@@ -46,7 +46,8 @@ impl Form {
             // Add filename if present
             if let Some(filename) = &part.filename {
                 body.extend_from_slice(b"; filename=\"");
-                body.extend_from_slice(filename.as_bytes());
+                // Escaped as curl does, so a quote can't end the value early
+                body.extend_from_slice(filename.replace('"', "%22").as_bytes());
                 body.extend_from_slice(b"\"");
             }
             body.extend_from_slice(b"\r\n");
@@ -105,11 +106,15 @@ impl FromStr for FormPart {
         let name = name.to_string();
 
         // Parse the value part which may contain semicolon-separated options
-        let parts: Vec<&str> = rest.split(';').collect();
-        let value_part = parts[0];
+        let (value_part, mut options) = match rest.split_once(';') {
+            Some((value, options)) => (value, Some(options)),
+            None => (rest, None),
+        };
 
         let mut filename = None;
-        let mut content_type = None;
+        let mut content_type: Option<String> = None;
+        // Set for `@` and `<`, the path is a fallback for guessing the type
+        let mut path = None;
         let data;
 
         // Check if this is a file upload (@filename or <filename)
@@ -119,6 +124,8 @@ impl FromStr for FormPart {
             // Read file content
             data = std::fs::read(file_path)
                 .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", file_path, e))?;
+
+            path = Some(file_path);
 
             // Extract filename from path
             filename = std::path::Path::new(file_path)
@@ -133,27 +140,62 @@ impl FromStr for FormPart {
                 .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", file_path, e))?;
 
             // Do not set filename for '<' format (curl behavior)
+            path = Some(file_path);
         } else {
             // Regular form field with string value
             data = value_part.as_bytes().to_vec();
         }
 
         // Parse additional options (filename, type, etc.)
-        for part in parts.iter().skip(1) {
-            if let Some((key, value)) = part.split_once('=') {
-                match key.trim() {
-                    "filename" => {
-                        filename = Some(value.trim().to_string());
-                    }
-                    "type" => {
-                        content_type = Some(value.trim().to_string());
-                    }
-                    _ => {
-                        // Ignore unknown options for compatibility
-                    }
+        let mut in_type = false;
+        while let Some(current) = options {
+            let option = current.trim_start();
+            if let Some(value) = strip_option(option, "filename=") {
+                let (word, next) = take_word(value);
+                // curl doesn't allow a filename on '<' parts
+                if !value_part.starts_with('<') {
+                    filename = Some(word);
                 }
+                options = next;
+                in_type = false;
+            } else if let Some(value) =
+                strip_option(option, "headers=").or_else(|| strip_option(option, "encoder="))
+            {
+                // Not supported, but they are not part of the type
+                options = take_word(value).1;
+                in_type = false;
+            } else {
+                let (segment, next) = match current.split_once(';') {
+                    Some((segment, next)) => (segment, Some(next)),
+                    None => (current, None),
+                };
+                // As in curl, what follows `type=` belongs to the type (e.g. `charset`).
+                // Other unknown options are ignored.
+                if let Some(content_type) = content_type.as_mut().filter(|_| in_type) {
+                    content_type.push(';');
+                    content_type.push_str(segment.trim_end());
+                } else if let Some(value) = strip_option(segment.trim_start(), "type=") {
+                    content_type = Some(value.trim().to_string());
+                    in_type = true;
+                }
+                options = next;
             }
         }
+
+        // Without `type=`, curl guesses from the sent filename, then from the path
+        let content_type = content_type.or_else(|| {
+            filename
+                .as_deref()
+                .and_then(guess_content_type)
+                .or_else(|| path.and_then(guess_content_type))
+                .or_else(|| {
+                    path.and(filename.as_ref())
+                        .map(|_| "application/octet-stream")
+                })
+                // curl leaves out a guessed text/plain when no filename is sent
+                .filter(|guess| filename.is_some() || *guess != "text/plain")
+                .map(str::to_string)
+        });
 
         Ok(FormPart {
             name,
@@ -161,6 +203,53 @@ impl FromStr for FormPart {
             content_type,
             data,
         })
+    }
+}
+
+/// Strips an option name such as `type=`, ignoring case like curl
+fn strip_option<'a>(option: &'a str, name: &str) -> Option<&'a str> {
+    let head = option.get(..name.len())?;
+    head.eq_ignore_ascii_case(name)
+        .then(|| &option[name.len()..])
+}
+
+/// Reads an option value, possibly quoted, and returns it with the options after it
+fn take_word(input: &str) -> (String, Option<&str>) {
+    let input = input.trim_start();
+    if let Some(quoted) = input.strip_prefix('"') {
+        let mut word = String::new();
+        let mut chars = quoted.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return (word, quoted[i + 1..].split_once(';').map(|(_, rest)| rest)),
+                '\\' => match chars.next_if(|&(_, next)| matches!(next, '"' | '\\')) {
+                    Some((_, escaped)) => word.push(escaped),
+                    None => word.push(c),
+                },
+                _ => word.push(c),
+            }
+        }
+        // No closing quote: treat it as unquoted
+    }
+    match input.split_once(';') {
+        Some((word, rest)) => (word.trim_end().to_string(), Some(rest)),
+        None => (input.trim_end().to_string(), None),
+    }
+}
+
+/// Same extension table as curl
+fn guess_content_type(path: &str) -> Option<&'static str> {
+    let (_, extension) = path.rsplit_once('.')?;
+    match extension.to_ascii_lowercase().as_str() {
+        "gif" => Some("image/gif"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "svg" => Some("image/svg+xml"),
+        "txt" => Some("text/plain"),
+        "htm" | "html" => Some("text/html"),
+        "pdf" => Some("application/pdf"),
+        "xml" => Some("application/xml"),
+        _ => None,
     }
 }
 
@@ -183,7 +272,7 @@ mod tests {
         assert_eq!(part.name, "upload");
         assert_eq!(part.data, b"data");
         assert_eq!(part.filename, Some("test.txt".to_string()));
-        assert_eq!(part.content_type, None);
+        assert_eq!(part.content_type, Some("text/plain".to_string()));
     }
 
     #[test]
@@ -225,7 +314,7 @@ mod tests {
         assert_eq!(part.name, "upload");
         assert_eq!(part.data, b"test file content");
         assert_eq!(part.filename, Some("test_form_upload.txt".to_string()));
-        assert_eq!(part.content_type, None);
+        assert_eq!(part.content_type, Some("text/plain".to_string()));
 
         // Clean up
         std::fs::remove_file(&test_file).ok();
@@ -248,6 +337,121 @@ mod tests {
 
         // Clean up
         std::fs::remove_file(&test_file).ok();
+    }
+
+    #[test]
+    fn test_file_parts_get_content_type_like_curl() {
+        let temp_dir = std::env::temp_dir();
+        for (file_name, expected) in [
+            ("oha_form_type.PNG", "image/png"),
+            ("oha_form_type.bin", "application/octet-stream"),
+        ] {
+            let test_file = temp_dir.join(file_name);
+            std::fs::write(&test_file, b"x").unwrap();
+
+            for prefix in ['@', '<'] {
+                let part: FormPart = format!("upload={prefix}{}", test_file.display())
+                    .parse()
+                    .unwrap();
+                // Without a filename there is no octet-stream fallback
+                let expected =
+                    Some(expected).filter(|t| prefix == '@' || *t != "application/octet-stream");
+                assert_eq!(part.content_type.as_deref(), expected);
+            }
+
+            let part: FormPart = format!("upload=@{};type=text/x", test_file.display())
+                .parse()
+                .unwrap();
+            assert_eq!(part.content_type.as_deref(), Some("text/x"));
+
+            std::fs::remove_file(&test_file).ok();
+        }
+    }
+
+    #[test]
+    fn test_parse_type_with_parameters() {
+        let part: FormPart = "data=content;type=text/plain;charset=utf-8;filename=a.txt"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            part.content_type.as_deref(),
+            Some("text/plain;charset=utf-8")
+        );
+        assert_eq!(part.filename.as_deref(), Some("a.txt"));
+    }
+
+    #[test]
+    fn test_parse_options_like_curl() {
+        for (input, filename, content_type) in [
+            (
+                "d=x;type=text/plain;profile=\"a;b\"",
+                None,
+                Some("text/plain;profile=\"a;b\""),
+            ),
+            (
+                "d=x;type=text/plain;headers=X-Foo=bar;charset=utf-8",
+                None,
+                Some("text/plain"),
+            ),
+            (
+                "d=x;type=text/plain;encoder=7bit;charset=utf-8",
+                None,
+                Some("text/plain"),
+            ),
+            ("d=x;headers=\"X: a;type=b\"", None, None),
+            (
+                "d=x;filename=photo.PNG",
+                Some("photo.PNG"),
+                Some("image/png"),
+            ),
+            (
+                "d=x;FileName=\"a;b.png\"",
+                Some("a;b.png"),
+                Some("image/png"),
+            ),
+            (
+                "d=x;filename=\"a\\\"b\";TYPE=text/x",
+                Some("a\"b"),
+                Some("text/x"),
+            ),
+            ("d=x;filename=noext", Some("noext"), None),
+        ] {
+            let part: FormPart = input.parse().unwrap();
+            assert_eq!(part.filename.as_deref(), filename, "{input}");
+            assert_eq!(part.content_type.as_deref(), content_type, "{input}");
+        }
+    }
+
+    #[test]
+    fn test_file_type_follows_sent_filename() {
+        let temp_dir = std::env::temp_dir();
+        let bin = temp_dir.join("oha_form_renamed.bin");
+        let png = temp_dir.join("oha_form_renamed.png");
+        std::fs::write(&bin, b"x").unwrap();
+        std::fs::write(&png, b"x").unwrap();
+
+        for (prefix, path, filename, content_type) in [
+            ('@', &bin, "photo.png", Some("image/png")),
+            ('@', &png, "noext", Some("image/png")),
+            ('<', &bin, "photo.png", None),
+        ] {
+            let part: FormPart = format!("u={prefix}{};filename={filename}", path.display())
+                .parse()
+                .unwrap();
+            assert_eq!(part.content_type.as_deref(), content_type);
+            assert_eq!(part.filename.is_some(), prefix == '@');
+        }
+
+        std::fs::remove_file(&bin).ok();
+        std::fs::remove_file(&png).ok();
+    }
+
+    #[test]
+    fn test_body_escapes_quote_in_filename() {
+        let mut form = Form::new();
+        form.add_part("f=x;filename=a\"b".parse().unwrap());
+        let body = String::from_utf8(form.body()).unwrap();
+        assert!(body.contains("filename=\"a%22b\""));
     }
 
     #[test]
