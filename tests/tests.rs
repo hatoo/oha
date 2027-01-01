@@ -75,6 +75,44 @@ fn test_no_color_env_convention() {
     }
 }
 
+#[tokio::test]
+async fn test_unreadable_ssl_cert_file() {
+    let (tx, rx) = kanal::unbounded();
+    let app = Router::new().route(
+        "/",
+        get(|| async move {
+            tx.send(()).unwrap();
+            "Hello World"
+        }),
+    );
+    let (listener, port) = bind_port().await;
+    tokio::spawn(async { axum::serve(listener, app).await });
+
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_oha"))
+        .args([
+            "-n",
+            "1",
+            "--no-tui",
+            "--output-format",
+            "quiet",
+            &format!("http://127.0.0.1:{port}/"),
+        ])
+        .env("SSL_CERT_FILE", "/nonexistent/cert.pem")
+        .env("TOKIO_WORKER_THREADS", "2")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "oha exited with {}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(rx.try_recv().unwrap().is_some());
+}
+
 #[ctor::ctor]
 unsafe fn install_crypto_provider() {
     static INSTALL: OnceLock<()> = OnceLock::new();
