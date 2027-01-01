@@ -877,6 +877,53 @@ async fn test_chained_relative_redirects(#[case] cross_authority: bool) {
     assert_eq!(rx.try_recv().unwrap(), Some(format!("127.0.0.1:{port}")));
 }
 
+#[rstest]
+#[case::empty_redirect("")]
+#[case::redirect_with_body("Moved")]
+#[tokio::test]
+async fn test_redirect_first_byte(#[case] redirect_body: &'static str) {
+    let app = Router::new()
+        .route(
+            "/",
+            get(move || async move {
+                (
+                    http::StatusCode::FOUND,
+                    [("location", "/end")],
+                    redirect_body,
+                )
+            }),
+        )
+        .route(
+            "/end",
+            get(|| async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                "Hello World"
+            }),
+        );
+    let (listener, port) = bind_port().await;
+    tokio::spawn(async { axum::serve(listener, app).await });
+
+    let temp_path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    run_command([
+        OsStr::new("--no-tui"),
+        OsStr::new("-n"),
+        OsStr::new("1"),
+        OsStr::new("--redirect"),
+        OsStr::new("1"),
+        OsStr::new("--output-format"),
+        OsStr::new("json"),
+        OsStr::new(&format!("http://127.0.0.1:{port}/")),
+        OsStr::new("--output"),
+        temp_path.as_os_str(),
+    ])
+    .await;
+
+    let output = std::fs::read_to_string(&temp_path).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let first_byte = value["details"]["firstByte"]["average"].as_f64();
+    assert!(first_byte >= Some(0.1), "first byte: {first_byte:?}");
+}
+
 #[tokio::test]
 async fn test_redirect_ignores_location_on_non_3xx() {
     let (listener, port) = bind_port().await;
