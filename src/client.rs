@@ -780,7 +780,7 @@ impl Client {
                         && parts.status.is_redirection()
                         && let Some(location) = parts.headers.get("Location")
                     {
-                        let (send_request_redirect, new_status, len) = self
+                        let (send_request_redirect, new_status, len, new_first_byte) = self
                             .redirect(
                                 url,
                                 rng,
@@ -794,6 +794,7 @@ impl Client {
                         send_request = send_request_redirect;
                         status = new_status;
                         len_bytes = len;
+                        first_byte = new_first_byte;
                     }
 
                     let end = std::time::Instant::now();
@@ -984,7 +985,15 @@ impl Client {
         location: &http::header::HeaderValue,
         limit: usize,
         rng: &mut R,
-    ) -> Result<(SendRequestHttp1, http::StatusCode, usize), ClientError> {
+    ) -> Result<
+        (
+            SendRequestHttp1,
+            http::StatusCode,
+            usize,
+            Option<std::time::Instant>,
+        ),
+        ClientError,
+    > {
         if limit == 0 {
             return Err(ClientError::TooManyRedirect);
         }
@@ -1042,15 +1051,19 @@ impl Client {
         let (parts, mut stream) = res.into_parts();
         let mut status = parts.status;
 
+        let mut first_byte: Option<std::time::Instant> = None;
         let mut len_bytes = 0;
         while let Some(chunk) = stream.frame().await {
+            if first_byte.is_none() {
+                first_byte = Some(std::time::Instant::now())
+            }
             len_bytes += chunk?.data_ref().map(|d| d.len()).unwrap_or_default();
         }
 
         if parts.status.is_redirection()
             && let Some(location) = parts.headers.get("Location")
         {
-            let (send_request_redirect, new_status, len) = Box::pin(self.redirect(
+            let (send_request_redirect, new_status, len, new_first_byte) = Box::pin(self.redirect(
                 Cow::Owned(url),
                 seed,
                 send_request,
@@ -1062,12 +1075,13 @@ impl Client {
             send_request = send_request_redirect;
             status = new_status;
             len_bytes = len;
+            first_byte = new_first_byte;
         }
 
         if let Some(send_request_base) = send_request_base {
-            Ok((send_request_base, status, len_bytes))
+            Ok((send_request_base, status, len_bytes, first_byte))
         } else {
-            Ok((send_request, status, len_bytes))
+            Ok((send_request, status, len_bytes, first_byte))
         }
     }
 }
