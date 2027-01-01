@@ -116,7 +116,6 @@ Examples: -z 10s -z 3m.",
         help = "Introduce delay between a predefined number of requests.
 Note: If qps is specified, burst will be ignored",
         long = "burst-delay",
-        requires = "burst_requests",
         conflicts_with = "query_per_second"
     )]
     burst_duration: Option<Duration>,
@@ -1125,5 +1124,21 @@ mod tests {
         }
 
         assert!(Opts::try_parse_from(["oha", "-q", "0", "http://example.com"]).is_ok());
+    }
+
+    #[test]
+    fn test_burst_rate_defaults_to_one() {
+        let opts =
+            Opts::try_parse_from(["oha", "--burst-delay", "1s", "http://example.com"]).unwrap();
+        assert!(matches!(
+            opts.work_mode(),
+            WorkMode::FixedNumber {
+                query_limit: Some(client::QueryLimit::Burst(_, 1)),
+                ..
+            }
+        ));
+
+        // `--burst-rate` still needs `--burst-delay`.
+        assert!(Opts::try_parse_from(["oha", "--burst-rate", "4", "http://example.com"]).is_err());
     }
 }
